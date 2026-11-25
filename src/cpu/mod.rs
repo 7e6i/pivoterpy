@@ -6,6 +6,8 @@
 
 pub mod core;
 pub mod engine;
+pub mod primitives;
 pub mod utils;
 
 pub use core::{count_edge, count_global, count_vertex};
+pub use primitives::{degeneracy, degrees, triangles};

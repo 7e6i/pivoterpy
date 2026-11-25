@@ -11,6 +11,7 @@ Exact clique counting in Python and Rust, powered by the Pivoter algorithm.
 - API reference
   - [`Graph`](api/graph.md)
   - [`pivoter`](api/solver.md)
+  - [Algorithms](api/algorithms.md)
 
 These pages are plain Markdown and are meant to be read directly in the
 repository. Code blocks, tables, relative links and `$inline math$` render on

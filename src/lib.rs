@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 mod cpu;
 //mod gpu_backend;
 
-use cpu::{count_global, count_vertex, count_edge};
+use cpu::{count_global, count_vertex, count_edge, degeneracy, degrees, triangles};
 //use gpu_backend::count_global_cuda;
 
 
@@ -24,6 +24,11 @@ fn pivoter_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(count_global, m)?)?;
     m.add_function(wrap_pyfunction!(count_vertex, m)?)?;
     m.add_function(wrap_pyfunction!(count_edge, m)?)?;
+
+    // Reusable primitives
+    m.add_function(wrap_pyfunction!(degrees, m)?)?;
+    m.add_function(wrap_pyfunction!(degeneracy, m)?)?;
+    m.add_function(wrap_pyfunction!(triangles, m)?)?;
 
 
     // GPU functions

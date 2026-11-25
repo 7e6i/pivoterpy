@@ -46,9 +46,9 @@ To produce wheels without installing:
 maturin build --release --out dist
 ```
 
-## Python-only backend
+## Python reference backend
 
-If you cannot build or import the Rust extension, you can still run clique counting with the pure Python implementation:
+If you cannot build or import the Rust extension, the pure-Python reference implementation is used automatically. You can also select it explicitly (per call or globally):
 
 ```python
 import pivoterpy as pvt
@@ -57,7 +57,11 @@ G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0)])
 P = pvt.pivoter(G, backend="python")
 ```
 
-The Rust backend is the default when the extension is available (`backend="rust"`).
+```bash
+PIVOTERPY_BACKEND=python python my_run.py
+```
+
+The reference implementation is also importable as `pivoterpy.reference` for reading and for the parity tests. The Rust backend is the default when the extension is available.
 
 ## Development dependencies
 

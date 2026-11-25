@@ -8,6 +8,9 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 
 ### Changed
 
+- **Python backend:** the pure-Python kernel now lives in `pivoterpy.reference` (`ReferenceKernel`) and serves as both the fallback and the test oracle; `pivoterpy._py_backend` is gone. Degeneracy ordering is shared between the reference kernel and `algorithms.degeneracy`.
+- **Vertex results:** both backends now apply the same sparse rule, omitting vertices with no clique of size 3 or larger. Previously the reference backend could include trivial-only entries.
+- **`pivoter(backend=...)`:** defaults to `None`, meaning the environment variable when set, otherwise Rust if the extension imports, otherwise the reference implementation. The unreachable CUDA branch was removed from the solver.
 - **Rust adjacency:** survivors are relabeled in degeneracy-rank order and stored in a single CSR; a vertex's forward (higher-rank) neighborhood is the suffix of its sorted row, so the second adjacency copy is gone. Roots are visited in rank order so the expensive low-rank roots start first.
 - **Rust engine:** the three resolutions now share one driver and one SCT traversal (`src/cpu/engine.rs`); `count_global` / `count_vertex` / `count_edge` only supply their leaf attribution and output mapping. Global still runs without history vectors, so its hot path is unchanged. `setup_graph` also reports a phase breakdown.
 - **Docs:** the documentation is now plain Markdown under `docs/`, read directly on GitHub. Removed `zensical.toml`, the Pages deploy workflow, the MathJax asset and the `zensical` dev dependency.
@@ -15,6 +18,9 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 
 ### Added
 
+- **`pivoterpy.algorithms`:** `degrees`, `degeneracy` (ordering + core numbers + degeneracy value), `core_numbers`, and `triangles`, implemented by the Rust kernels and by the pure-Python reference. Results are compact `array('I')` values indexed by internal ids.
+- **`PIVOTERPY_BACKEND`:** `rust`/`r` or `python`/`p` selects the implementation for `pivoter()` (when `backend=` is omitted) and for every algorithm.
+- **Parity scaffolding:** `pivoterpy._dispatch` keeps a registry of every primitive with both implementations, and `tests/test_api_parity.py` plus `tests/test_backends_differential.py` enforce it.
 - **`PIVOTERPY_VERBOSE`:** `1` prints setup/search/reduce timings to stderr, `2` adds weighted search progress. Rust backend only; results are never affected.
 
 ### Changed (graph storage)

@@ -45,7 +45,9 @@ Finer resolutions cost more work. The implementation can derive coarser summarie
 
 ### `backend`
 
-`rust` (default) or `python`. Same algorithmic outputs; performance differs. See [Backends](backends.md).
+`rust` or `python`. Same outputs; performance differs. See [Backends](backends.md).
+
+When omitted, the backend comes from the `PIVOTERPY_BACKEND` environment variable (`rust`/`r` or `python`/`p`). If that is unset, the Rust extension is used when it can be imported, otherwise the pure-Python reference implementation. An explicit `backend=` always wins over the variable.
 
 ### `procs`
 
@@ -76,6 +78,21 @@ With **`vertex`** you get `vertex_counts` (dict: original vertex id → list ind
 With **`global`** you get `global_counts` and `global_ec`.
 
 Keys for edges are `(u, v)` with `u < v` in **original** vertex ids after any relabeling from `from_edge_list`.
+
+---
+
+## Graph primitives
+
+The operations the counting pipeline already needs are available directly, on either backend:
+
+```python
+degree = pvt.algorithms.degrees(G)
+deg = pvt.algorithms.degeneracy(G)
+print(deg.ordering, deg.core_numbers, deg.degeneracy)
+triangles = pvt.algorithms.triangles(G)
+```
+
+Results are indexed by internal ids (`0..n-1`); use `G.nodes` for the labels you passed in. See [Algorithms API](api/algorithms.md).
 
 ---
 

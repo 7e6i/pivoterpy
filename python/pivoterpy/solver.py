@@ -1,6 +1,7 @@
 # pivoterpy/solver.py
 
 from .graph import Graph
+from . import _dispatch
 import sys
 
 
@@ -8,8 +9,9 @@ class pivoter:
     """
     The main stateful solver for clique counting.
 
-    It takes a pre-processed `Graph` object, dispatches the workload to the specified
-    backend (Python or Rust), and stores the resulting topological data.
+    It takes a pre-processed `Graph` object, dispatches the workload to the Rust
+    kernel or the Python reference implementation, and stores the resulting
+    topological data.
     """
 
     
@@ -17,7 +19,7 @@ class pivoter:
             self, 
             graph: Graph, 
             resolution: str = "global", 
-            backend: str = "rust",
+            backend: str | None = None,
             procs: int = 1,
             min_k: None | int = None, 
             max_k: None | int = None
@@ -33,7 +35,10 @@ class pivoter:
                 Must be one of "global" ("g"), "vertex" ("v"), or "edge" ("e").
                 Case-insensitive. Defaults to "global".
             backend (str, optional): The execution backend. Must be one of "python" ("p")
-                or "rust" ("r"). Case-insensitive. Defaults to "rust".
+                or "rust" ("r"). Case-insensitive. Defaults to None, which uses
+                the PIVOTERPY_BACKEND environment variable when set, otherwise
+                the Rust extension if it is available and the reference
+                implementation otherwise.
             procs (int, optional): The number of worker threads for the Rust
                 backend. Ignored by the pure-Python backend, which is
                 single-process. Must be an integer greater than or equal to 1.
@@ -51,10 +56,8 @@ class pivoter:
 
         assert isinstance(graph, Graph), "graph must be a Graph object"
 
-        assert isinstance(resolution, str)
         assert isinstance(resolution, str) and resolution.lower() in ("global", "g", "vertex", "v", "edge", "e"), "resolution must be one of 'g[lobal]', 'v[ertex]', or 'e[dge]'"
-        #assert isinstance(resolution, str) and backend.lower() in ("python", "p", "rust", "r", "cuda", "c"), "backend must be one of 'p[ython]', 'r[ust]', 'c[uda]'"
-        assert isinstance(resolution, str) and backend.lower() in ("python", "p", "rust", "r"), "backend must be one of 'p[ython]', 'r[ust]'"
+        assert backend is None or isinstance(backend, str), "backend must be 'python', 'rust' or None"
         assert isinstance(procs, int) and procs >= 1, "procs must be a positive integer"
         assert min_k is None or (isinstance(min_k, int) and (0 <= min_k <= graph.n)), "ensure 0 <= min_k <= n"
         assert max_k is None or (isinstance(max_k, int) and (0 <= max_k <= graph.n)), "ensure 0 <= max_k <= n"
@@ -65,7 +68,7 @@ class pivoter:
         self.graph = graph
         
         self.resolution = resolution.lower()[0]
-        self.backend = backend.lower()[0]
+        self.backend = _dispatch.resolve_backend(backend)
         self.procs = procs
         self.min_k = min_k
         self.max_k = max_k
@@ -109,16 +112,16 @@ class pivoter:
         if self._bumped_max <= 2:
             raw_data = None
  
-        elif self.backend == "p":
-            from ._py_backend import PythonKernel
-            raw_data = PythonKernel(
+        elif self.backend == "python":
+            from .reference.counts import ReferenceKernel
+            raw_data = ReferenceKernel(
                 self.graph,
                 self.resolution,
                 self._bumped_min, 
                 self._bumped_max, 
             ).execute()
 
-        elif self.backend == "r":
+        elif self.backend == "rust":
             from ._rs_backend import RustKernel
             raw_data = RustKernel(
                 self.graph, 
@@ -128,17 +131,7 @@ class pivoter:
                 self._bumped_max
             ).execute()
 
-        elif self.backend == "c":
-            from ._cu_backend import CUDAKernel
-            raw_data = CUDAKernel(
-                self.graph, 
-                self.resolution, 
-                self.procs, 
-                self._bumped_min, 
-                self._bumped_max
-            ).execute()
 
-        
         # assign data to correct variable
         if self.resolution == "g": self._global_counts = raw_data
         elif self.resolution == "v": self._vertex_counts = raw_data
@@ -240,6 +233,15 @@ class pivoter:
                 counts[0:3] = [1, 1, self.graph.degrees[v]]
                 counts[:tmp_min] = [0] * tmp_min
                 counts[:] = counts[:tmp_max + 1]
+
+            # Sparse by contract: vertices without a single clique of size >= 3
+            # are omitted (the Rust kernel already drops them; this keeps the
+            # reference and derived results identical).
+            self._vertex_counts = {
+                v: counts
+                for v, counts in self._vertex_counts.items()
+                if any(counts[k] for k in range(3, len(counts)))
+            }
 
         # ---------------------------------------------------------
         # Clean Edge counts ONLY if resolution is 'e'

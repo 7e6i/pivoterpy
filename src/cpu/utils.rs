@@ -22,7 +22,7 @@ pub struct SetupStats {
 /// preventing overflow during the combinatorial counting at the leaf nodes.
 pub fn precompute_ncr(n: usize, max_k: usize) -> Vec<Vec<BigUint>> {
     let mut table = vec![vec![BigUint::zero(); max_k + 1]; n + 1];
-    
+
     for i in 0..=n {
         table[i][0] = BigUint::one();
         for j in 1..=std::cmp::min(i, max_k) {
@@ -53,6 +53,21 @@ fn read_edge(raw: &[u8], i: usize) -> (u32, u32) {
     (u, v)
 }
 
+/// Validate the buffer shape and return the number of edges.
+fn check_buffer(raw: &[u8], n: usize) -> PyResult<usize> {
+    if n > u32::MAX as usize {
+        return Err(PyValueError::new_err(
+            "graph has too many vertices for the uint32 backend",
+        ));
+    }
+    if raw.len() % 8 != 0 {
+        return Err(PyValueError::new_err(
+            "edge buffer length is not a multiple of 8 bytes",
+        ));
+    }
+    Ok(raw.len() / 8)
+}
+
 /// A flat compressed-sparse-row adjacency structure.
 ///
 /// `offsets` has `n + 1` entries and `nbrs` holds every neighbor exactly once,
@@ -67,6 +82,144 @@ impl Csr {
     pub fn neighbors(&self, v: usize) -> &[u32] {
         &self.nbrs[self.offsets[v]..self.offsets[v + 1]]
     }
+}
+
+/// Count degrees in one pass over the edge buffer.
+///
+/// Self-loops are skipped, matching the CSR builder, so `degrees` and the
+/// adjacency structure always agree.
+pub fn count_degrees(raw: &[u8], n: usize) -> PyResult<(usize, Vec<u32>)> {
+    let m = check_buffer(raw, n)?;
+    let mut degrees = vec![0u32; n];
+    for i in 0..m {
+        let (u, v) = read_edge(raw, i);
+        let (u, v) = (u as usize, v as usize);
+        if u >= n || v >= n {
+            return Err(PyValueError::new_err(
+                "edge endpoint is outside the node range",
+            ));
+        }
+        if u == v {
+            continue;
+        }
+        degrees[u] += 1;
+        degrees[v] += 1;
+    }
+    Ok((m, degrees))
+}
+
+/// Build a full CSR adjacency from the raw edge buffer.
+///
+/// Returns `(offsets, nbrs, degrees)`. Rows are sorted ascending.
+pub fn build_adjacency(raw: &[u8], n: usize) -> PyResult<(Vec<usize>, Vec<u32>, Vec<u32>)> {
+    let (m, degrees) = count_degrees(raw, n)?;
+
+    let mut offsets = vec![0usize; n + 1];
+    for v in 0..n {
+        offsets[v + 1] = offsets[v] + degrees[v] as usize;
+    }
+
+    let mut nbrs = vec![0u32; offsets[n]];
+    let mut cursor = offsets.clone();
+    for i in 0..m {
+        let (u, v) = read_edge(raw, i);
+        let (u, v) = (u as usize, v as usize);
+        if u == v {
+            continue;
+        }
+        nbrs[cursor[u]] = v as u32;
+        cursor[u] += 1;
+        nbrs[cursor[v]] = u as u32;
+        cursor[v] += 1;
+    }
+
+    for v in 0..n {
+        nbrs[offsets[v]..offsets[v + 1]].sort_unstable();
+    }
+
+    Ok((offsets, nbrs, degrees))
+}
+
+/// Batagelj-Zaversnik degeneracy ordering.
+///
+/// Returns `(ordering, core_numbers, degeneracy)`, where `ordering[p]` is the
+/// vertex removed at position `p`. Core numbers match the running-maximum
+/// definition used by NetworkX and by the Python reference implementation.
+pub fn degeneracy_order(
+    n: usize,
+    offsets: &[usize],
+    nbrs: &[u32],
+    degrees: &[u32],
+) -> (Vec<usize>, Vec<usize>, usize) {
+    let mut degrees = degrees.to_vec();
+
+    let mut max_deg = 0;
+    for &d in &degrees {
+        if d as usize > max_deg {
+            max_deg = d as usize;
+        }
+    }
+
+    let mut bin = vec![0; max_deg + 1];
+    for &d in &degrees {
+        bin[d as usize] += 1;
+    }
+
+    let mut start = 0;
+    for d in 0..=max_deg {
+        let num = bin[d];
+        bin[d] = start;
+        start += num;
+    }
+
+    let mut vert = vec![0usize; n];
+    let mut pos = vec![0usize; n];
+    for v in 0..n {
+        let d = degrees[v] as usize;
+        let p = bin[d];
+        vert[p] = v;
+        pos[v] = p;
+        bin[d] += 1;
+    }
+
+    for d in (1..=max_deg).rev() {
+        bin[d] = bin[d - 1];
+    }
+    bin[0] = 0;
+
+    let mut core_numbers = vec![0usize; n];
+    let mut degeneracy = 0;
+
+    for i in 0..n {
+        let v = vert[i];
+        let v_deg = degrees[v];
+
+        degeneracy = std::cmp::max(degeneracy, v_deg as usize);
+        core_numbers[v] = degeneracy;
+
+        for idx in offsets[v]..offsets[v + 1] {
+            let u = nbrs[idx] as usize;
+            if degrees[u] > degrees[v] {
+                let u_deg = degrees[u] as usize;
+                let u_pos = pos[u];
+                let bin_start = bin[u_deg];
+
+                let w = vert[bin_start];
+
+                if u != w {
+                    vert[u_pos] = w;
+                    pos[w] = u_pos;
+                    vert[bin_start] = u;
+                    pos[u] = bin_start;
+                }
+
+                bin[u_deg] += 1;
+                degrees[u] -= 1;
+            }
+        }
+    }
+
+    (vert, core_numbers, degeneracy)
 }
 
 /// Prepares the graph for processing from a flat native-endian `u32` edge buffer.
@@ -93,140 +246,24 @@ pub fn setup_graph(
     min_k: usize,
     max_k: usize,
 ) -> PyResult<(Csr, Vec<usize>, usize, SetupStats)> {
-    if n > u32::MAX as usize {
-        return Err(PyValueError::new_err(
-            "graph has too many vertices for the uint32 backend",
-        ));
-    }
-    if raw.len() % 8 != 0 {
-        return Err(PyValueError::new_err(
-            "edge buffer length is not a multiple of 8 bytes",
-        ));
-    }
-
-    let m = raw.len() / 8;
+    let m = check_buffer(raw, n)?;
     let mut stats = SetupStats::default();
+
     let phase = Instant::now();
-
-    // ---------------------------------------------------------
-    // 1. Build a flat CSR adjacency structure
-    // ---------------------------------------------------------
-    let mut degrees = vec![0u32; n];
-    for i in 0..m {
-        let (u, v) = read_edge(raw, i);
-        let (u, v) = (u as usize, v as usize);
-        if u >= n || v >= n {
-            return Err(PyValueError::new_err(
-                "edge endpoint is outside the node range",
-            ));
-        }
-        if u == v {
-            continue;
-        }
-        degrees[u] += 1;
-        degrees[v] += 1;
-    }
-
-    let mut offsets = vec![0usize; n + 1];
-    for v in 0..n {
-        offsets[v + 1] = offsets[v] + degrees[v] as usize;
-    }
-
-    let mut nbrs = vec![0u32; offsets[n]];
-    let mut cursor = offsets.clone();
-    for i in 0..m {
-        let (u, v) = read_edge(raw, i);
-        let (u, v) = (u as usize, v as usize);
-        if u == v {
-            continue;
-        }
-        nbrs[cursor[u]] = v as u32;
-        cursor[u] += 1;
-        nbrs[cursor[v]] = u as u32;
-        cursor[v] += 1;
-    }
-
-    for v in 0..n {
-        nbrs[offsets[v]..offsets[v + 1]].sort_unstable();
-    }
+    let (offsets, nbrs, degrees) = build_adjacency(raw, n)?;
     stats.csr_s = phase.elapsed().as_secs_f64();
 
-    // ---------------------------------------------------------
-    // 2. Batagelj-Zaversnik Degeneracy Ordering O(V + E)
-    // ---------------------------------------------------------
     let phase = Instant::now();
-
-    let mut max_deg = 0;
-    for &d in &degrees {
-        if d as usize > max_deg { max_deg = d as usize; }
+    let (order, core_numbers, degeneracy) = degeneracy_order(n, &offsets, &nbrs, &degrees);
+    let mut degen_ranks = vec![0usize; n];
+    for (rank, &v) in order.iter().enumerate() {
+        degen_ranks[v] = rank;
     }
-
-    let mut bin = vec![0; max_deg + 1];
-    for &d in &degrees {
-        bin[d as usize] += 1;
-    }
-    
-    let mut start = 0;
-    for d in 0..=max_deg {
-        let num = bin[d];
-        bin[d] = start;
-        start += num;
-    }
-
-    let mut vert = vec![0; n];
-    let mut pos = vec![0; n];
-    for v in 0..n {
-        let d = degrees[v] as usize;
-        let p = bin[d];
-        vert[p] = v;
-        pos[v] = p;
-        bin[d] += 1;
-    }
-
-    for d in (1..=max_deg).rev() {
-        bin[d] = bin[d - 1];
-    }
-    bin[0] = 0;
-
-    let mut degen_ranks = vec![0; n];
-    let mut core_numbers = vec![0; n];
-    let mut degeneracy = 0;
-
-    // The peeling process
-    for i in 0..n {
-        let v = vert[i];
-        let v_deg = degrees[v]; 
-        
-        degeneracy = std::cmp::max(degeneracy, v_deg as usize);
-        core_numbers[v] = degeneracy;
-        degen_ranks[v] = i;
-
-        for idx in offsets[v]..offsets[v + 1] {
-            let u = nbrs[idx] as usize;
-            if degrees[u] > degrees[v] {
-                let u_deg = degrees[u] as usize;
-                let u_pos = pos[u];
-                let bin_start = bin[u_deg];
-
-                let w = vert[bin_start];
-                
-                if u != w {
-                    vert[u_pos] = w;
-                    pos[w] = u_pos;
-                    vert[bin_start] = u;
-                    pos[u] = bin_start;
-                }
-
-                bin[u_deg] += 1;
-                degrees[u] -= 1;
-            }
-        }
-    }
-
+    drop(order);
     stats.degen_s = phase.elapsed().as_secs_f64();
     stats.degeneracy = degeneracy;
-    let phase = Instant::now();
 
+    let phase = Instant::now();
     let effective_max_k = std::cmp::min(max_k, degeneracy + 1);
     let core_threshold = if min_k > 0 { min_k - 1 } else { 0 };
 
@@ -253,9 +290,8 @@ pub fn setup_graph(
     drop(nbrs);
     drop(offsets);
     drop(degrees);
-    drop(pos);
-    drop(vert);
-    drop(bin);
+    drop(core_numbers);
+    drop(degen_ranks);
 
     // Two passes over the edge buffer build the final CSR: count, then fill.
     let mut new_offsets = vec![0usize; v_prime + 1];
@@ -301,7 +337,10 @@ pub fn setup_graph(
 
     stats.build_s = phase.elapsed().as_secs_f64();
     Ok((
-        Csr { offsets: new_offsets, nbrs: new_nbrs },
+        Csr {
+            offsets: new_offsets,
+            nbrs: new_nbrs,
+        },
         valid_roots,
         effective_max_k,
         stats,

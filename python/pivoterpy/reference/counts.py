@@ -1,7 +1,9 @@
-# pivoterpy/_py_backend.py
+# pivoterpy/reference/counts.py
 
 from math import comb
 from collections import defaultdict
+
+from .primitives import _degeneracy_from_adjacency
 
 
 class SCTnode:
@@ -37,7 +39,7 @@ class SCTnode_chn:
         self.ph_chn = ph_chn # ((node, edge), parent_chain)
 
 
-class PythonKernel:
+class ReferenceKernel:
     """
     The pure Python execution backend for the Pivoter algorithm.
     
@@ -108,46 +110,17 @@ class PythonKernel:
            only valid forward neighbors in the ordering to avoid duplicate counting.
         """
         
-        # 1. Build initial neighborhoods and degree buckets
-        degrees = self.degrees.copy()
-
+        # 1. Build initial neighborhoods
         self.nbhds = [set() for _ in range(self.n)]
         for u, v in self.edges:
             self.nbhds[u].add(v)
             self.nbhds[v].add(u)
-            
-        by_degrees = [set() for _ in range(self.n)]
-        for v, deg in enumerate(degrees):
-            by_degrees[deg].add(v)
-            
-        # 2. Matula-Beck Degeneracy Ordering (O(m))
+
+        # 2. Degeneracy ordering (the same primitive the algorithms API exposes)
+        order, core_numbers, degeneracy = _degeneracy_from_adjacency(self.nbhds, self.n)
         degen_ranks = [0] * self.n  # degen_ranks[v] = rank of v
-        core_numbers = [0] * self.n
-        degeneracy = 0
-        min_deg = 0
-        processed = [False] * self.n
-        
-        for rank in range(self.n):
-            while not by_degrees[min_deg]:
-                min_deg += 1
-                
-            v = by_degrees[min_deg].pop()
-            processed[v] = True
+        for rank, v in enumerate(order):
             degen_ranks[v] = rank
-            
-            degeneracy = max(degeneracy, min_deg)
-            core_numbers[v] = degeneracy
-            
-            for w in self.nbhds[v]:
-                if not processed[w]:
-                    by_degrees[degrees[w]].remove(w)
-                    degrees[w] -= 1
-                    new_deg = degrees[w]
-                    by_degrees[new_deg].add(w)
-                    
-                    if new_deg < min_deg:
-                        min_deg = new_deg
-                        
 
         self.max_k = min(self.max_k, degeneracy + 1)
         
