@@ -40,12 +40,6 @@ Outputs are **identical** between backends for the same graph and parameters; th
 
 ---
 
-## CUDA
-
-The repository contains experimental **CUDA** wrapper code (`CUDAKernel` / `_cu_backend`), but the public **`pivoter`** constructor only accepts **`python`** and **`rust`**. There is no supported `backend="cuda"` in the current API. Treat CUDA-related modules as internal or future work.
-
----
-
 ## Troubleshooting
 
 | Symptom | Things to check |

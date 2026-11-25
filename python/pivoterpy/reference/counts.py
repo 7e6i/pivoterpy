@@ -60,7 +60,6 @@ class ReferenceKernel:
         """
         self.edges = G.edges
         self.n = G.n
-        self.degrees = G.degrees
 
         self.resolution = resolution
         self.min_k = min_k

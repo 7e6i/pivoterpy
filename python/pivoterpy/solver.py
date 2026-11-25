@@ -95,42 +95,32 @@ class pivoter:
         Executes the clique counting algorithm using the configured backend.
 
         This method coordinates the execution of the pivoter algorithm by setting up
-        the minimum and maximum clique sizes, initializing the appropriate backend
-        kernel (Python, Rust, or CUDA), and retrieving the raw counts. Finally, it
-        derives coarser resolution counts, cleans the data, and remaps vertices and edges.
+        the minimum and maximum clique sizes, running the selected kernel, and
+        retrieving the raw counts. Finally, it derives coarser resolution counts,
+        cleans the data, and remaps vertices and edges.
 
         Returns:
             pivoter: Returns the current instance with populated clique counts.
         """
         self._bumped_min = max(self.min_k or 3, 3)
 
-        # cant use "var or default" in case var=0 (evaluates as falsy)
-        tmp = self.graph.n if self.max_k is None else self.max_k
-        self._bumped_max = min(tmp, max(self.graph.degrees)+1)
+        # Kernels cap the effective maximum at degeneracy + 1 themselves, so
+        # the solver never needs the degree list.
+        self._bumped_max = self.graph.n if self.max_k is None else self.max_k
 
-        # ensures _bumped_min <= _bumped_max
         if self._bumped_max <= 2:
+            # No nontrivial clique can exist; the trivial rows are injected by
+            # _cleanup below.
             raw_data = None
- 
-        elif self.backend == "python":
-            from .reference.counts import ReferenceKernel
-            raw_data = ReferenceKernel(
+        else:
+            raw_data = _dispatch.counts(
                 self.graph,
                 self.resolution,
-                self._bumped_min, 
-                self._bumped_max, 
-            ).execute()
-
-        elif self.backend == "rust":
-            from ._rs_backend import RustKernel
-            raw_data = RustKernel(
-                self.graph, 
-                self.resolution, 
-                self.procs, 
-                self._bumped_min, 
-                self._bumped_max
-            ).execute()
-
+                self.procs,
+                self._bumped_min,
+                self._bumped_max,
+                self.backend,
+            )
 
         # assign data to correct variable
         if self.resolution == "g": self._global_counts = raw_data

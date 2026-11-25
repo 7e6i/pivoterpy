@@ -112,6 +112,40 @@ def _reference_triangles(G, procs=1):
     return _reference.triangles(G)
 
 
+# --- Counting kernels ------------------------------------------------------
+# Same contract as the primitives: the caller passes a Graph and the raw
+# backend result, while solver.py owns all post-processing (cleanup, slicing,
+# coarser derivation, id remapping).
+
+_RESOLUTION_METHODS = {
+    "g": "count_global",
+    "v": "count_vertex",
+    "e": "count_edge",
+}
+
+
+def _rust_counts(G, resolution, procs, min_k, max_k):
+    method = getattr(_require_rust(), _RESOLUTION_METHODS[resolution])
+    return method(G.edge_bytes(), G.n, procs, min_k, max_k)
+
+
+def _reference_counts(G, resolution, procs, min_k, max_k):
+    from .reference.counts import ReferenceKernel
+
+    return ReferenceKernel(G, resolution, min_k, max_k).execute()
+
+
+COUNT_KERNELS = (_rust_counts, _reference_counts)
+
+
+def counts(G, resolution, procs, min_k, max_k, backend=None):
+    """Run the selected counting kernel and return its raw result."""
+    if resolve_backend(backend) == "python":
+        return _reference_counts(G, resolution, procs, min_k, max_k)
+    _require_rust()
+    return _rust_counts(G, resolution, procs, min_k, max_k)
+
+
 # --- Parity registry -------------------------------------------------------
 
 KERNELS = {
