@@ -19,6 +19,7 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 ### Added
 
 - **`pivoterpy.algorithms`:** `degrees`, `degeneracy` (ordering + core numbers + degeneracy value), `core_numbers`, and `triangles`, implemented by the Rust kernels and by the pure-Python reference. Results are compact `array('I')` values indexed by internal ids.
+- **Parallel triangle kernel:** `algorithms.triangles(G, procs=...)` uses a dedicated degeneracy-oriented intersection counter instead of the SCT; it counts each triangle exactly once and scales with `procs` (as-skitter: ~1.2 s at `procs=4`).
 - **`PIVOTERPY_BACKEND`:** `rust`/`r` or `python`/`p` selects the implementation for `pivoter()` (when `backend=` is omitted) and for every algorithm.
 - **Parity scaffolding:** `pivoterpy._dispatch` keeps a registry of every primitive with both implementations, and `tests/test_api_parity.py` plus `tests/test_backends_differential.py` enforce it.
 - **`PIVOTERPY_VERBOSE`:** `1` prints setup/search/reduce timings to stderr, `2` adds weighted search progress. Rust backend only; results are never affected.

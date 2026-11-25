@@ -44,6 +44,9 @@ clique sizes) still takes a very long time, which motivates the GPU idea (sectio
 - `setup_graph` relabels survivors in degeneracy-rank order and keeps a single
   CSR: the forward neighborhood is the suffix of each sorted row, so the second
   adjacency copy is gone (as-skitter peak 500 MB → 419 MB).
+- `algorithms.triangles` is a dedicated parallel kernel (degeneracy-oriented
+  forward intersection, one linear merge per oriented edge), not a wrapper around
+  the SCT: as-skitter drops from ~32 s (`min_k=3, max_k=3`, `procs=4`) to ~1.2 s.
 - Backend parity is enforced, not just claimed: `pivoterpy._dispatch.KERNELS`
   registers both implementations of every primitive, `tests/test_api_parity.py`
   checks the registry against the public namespace, and
@@ -91,9 +94,9 @@ search progress — but it does not yet emit the per-root histogram itself.
 **A. Bitset intersection kernels (`k=3`, and level-1 of any root).**
 Pack each local row into `u32`/`u64` masks. One thread handles one candidate
 pair; counting triangles is `popcount(row_u & row_v)`. For `c <= 64` a whole row
-is one register, so no shared memory is needed and occupancy is excellent. This
-is the best first prototype: simple, exact, and directly replaces the `k=3`
-work for tail roots.
+is one register, so no shared memory is needed and occupancy is excellent.
+The CPU counterpart already exists as `algorithms.triangles` (merge-based, not
+bitmask), so a GPU port has a direct baseline to beat and a correctness oracle.
 
 **B. Batched per-root wedge enumeration (`k=4..6`).**
 One block per root (or per (root, first-level pivot)). Load the root's local

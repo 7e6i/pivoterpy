@@ -46,6 +46,11 @@ def core_numbers(G):
     return degeneracy(G).core_numbers
 
 
-def triangles(G):
-    """Total number of triangles in ``G``."""
-    return int(_dispatch.select("triangles")(G))
+def triangles(G, procs=1):
+    """Total number of triangles in ``G``.
+
+    The Rust kernel is a dedicated parallel intersection counter; ``procs``
+    sets its thread count. The reference implementation is single-process and
+    ignores it.
+    """
+    return int(_dispatch.select("triangles")(G, procs))

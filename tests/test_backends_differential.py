@@ -109,7 +109,18 @@ def test_degeneracy_ordering_is_valid(seed):
 def test_triangle_parity(seed):
     G = pvt.from_edge_list(_edges(seed))
     rust_impl, reference_impl = _dispatch.KERNELS["triangles"]
-    assert rust_impl(G) == reference_impl(G) == pvt.algorithms.triangles(G)
+    expected = reference_impl(G)
+    assert rust_impl(G) == expected
+    assert rust_impl(G, procs=2) == expected
+    assert pvt.algorithms.triangles(G) == expected
+    assert pvt.algorithms.triangles(G, procs=2) == expected
+
+
+def test_triangle_kernel_matches_global_counts():
+    G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4)])
+    counts = pvt.pivoter(G, min_k=3, max_k=3, backend="rust").global_counts
+    expected = counts[3] if len(counts) > 3 else 0
+    assert pvt.algorithms.triangles(G, procs=2) == expected
 
 
 def test_env_switches_algorithms_and_pivoter(monkeypatch):

@@ -102,8 +102,14 @@ def _rust_degeneracy(G):
     return ordering, core_numbers, degeneracy
 
 
-def _rust_triangles(G):
-    return int(_require_rust().triangles(G.edge_bytes(), G.n, 1))
+def _rust_triangles(G, procs=1):
+    return int(_require_rust().triangles(G.edge_bytes(), G.n, procs))
+
+
+def _reference_triangles(G, procs=1):
+    # The reference implementation is single-process; `procs` is accepted so
+    # both sides share one call signature.
+    return _reference.triangles(G)
 
 
 # --- Parity registry -------------------------------------------------------
@@ -111,7 +117,7 @@ def _rust_triangles(G):
 KERNELS = {
     "degrees": (_rust_degrees, _reference.degrees),
     "degeneracy": (_rust_degeneracy, _reference.degeneracy),
-    "triangles": (_rust_triangles, _reference.triangles),
+    "triangles": (_rust_triangles, _reference_triangles),
 }
 
 # Public names that are derived from a kernel rather than having their own.
