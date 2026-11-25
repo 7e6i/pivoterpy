@@ -44,6 +44,12 @@ clique sizes) still takes a very long time, which motivates the GPU idea (sectio
 - `setup_graph` relabels survivors in degeneracy-rank order and keeps a single
   CSR: the forward neighborhood is the suffix of each sorted row, so the second
   adjacency copy is gone (as-skitter peak 500 MB → 419 MB).
+- Backend parity is enforced, not just claimed: `pivoterpy._dispatch.KERNELS`
+  registers both implementations of every primitive, `tests/test_api_parity.py`
+  checks the registry against the public namespace, and
+  `tests/test_backends_differential.py` compares Rust against the reference on
+  generated graphs (all resolutions, several `k` windows, isolated vertices).
+  `PIVOTERPY_BACKEND` selects either side for `pivoter()` and the algorithms.
 
 Remaining known gaps from that work:
 
@@ -301,6 +307,93 @@ This is packaging hygiene, independent of the performance work below.
 
 ---
 
+## 4. Expanding the differential suite
+
+Today the suite covers: random sparse graphs (seeded, with duplicates and
+self-loops in the input), all three resolutions, `(min_k, max_k)` in
+`{(None, None), (3, 3), (4, 5)}`, isolated vertices, degrees, degeneracy
+(value + core numbers + structural validity of the ordering), triangles, env
+switching, and explicit-backend-overrides-env. Cheap additions with good
+bug-per-line:
+
+### Broader graph corpus
+
+- Closed-form families: `K_n` for `n = 0..8`, complete bipartite, complete
+  multipartite, stars, paths, cycles, wheels.
+- Chordal / interval graphs, where clique counts follow from the clique tree.
+- Dense `G(n, p)` at `p ∈ {0.1, 0.5, 0.9, 1.0}`; dense cases exercise
+  `BigUint` and the `k = max_k` leaf guards hardest.
+- Disjoint unions of two random graphs (also used for the additivity check
+  below).
+- One or two small induced SNAP subgraphs (karate plus a 2k–5k edge slice of
+  dblp), marked `slow` so they run on demand rather than every PR.
+
+### Meta-properties (backend-independent oracles)
+
+These catch classes of bugs that Rust-vs-reference equality alone will not,
+because both sides could share the mistake through the semantic layer:
+
+1. **Relabeling invariance**: permuting the original labels (via a shuffled
+   `from_edge_list` input) must not change any count.
+2. **Edge-order invariance**: shuffling edge lines in `from_file` must produce
+   the same counts as the ordered input.
+3. **Union additivity**: for disjoint `G1`, `G2`,
+   `global_counts(G1 ⊔ G2)[k] = gc1[k] + gc2[k]`, and the vertex/edge result
+   keys are disjoint.
+4. **Slicing consistency**: `pivoter(min_k=a, max_k=b)` must equal the
+   corresponding slice of the unrestricted result (after the documented
+   zeroing/truncation rules).
+5. **Derivation consistency**: vertex→global and edge→vertex→global derivations
+   must match a direct global run.
+6. **Handshake identities**: `Σ_v vc[v][k] = k·gc[k]` and
+   `Σ_e ec[e][k] = C(k,2)·gc[k]`.
+7. **EC / curvature identities** on those same generated graphs.
+
+### Fuzzing
+
+- Add Hypothesis as a dev-only dependency for graph generation with shrinking,
+  or keep it dependency-free with a deterministic seed sweep (a few hundred
+  tiny graphs run in well under a second).
+- Fuzz the *constructors* as well as the kernels: unsorted lines, arbitrary
+  label ranges (negative/very large), duplicates, self-loops, CRLF input, and
+  a graph with a single vertex; compare against the canonical graph.
+
+### Degeneracy-specific checks
+
+- Independently compute core numbers for tiny graphs by k-core peeling and
+  compare against `algorithms.core_numbers`.
+- Assert the ordering property directly: removing vertices in order never
+  raises a remaining vertex's later-neighbor count above `degeneracy`, and the
+  maximum later-neighbor count equals `degeneracy` (already partially covered).
+- Cross-check `algorithms.degrees` against adjacency row lengths and
+  `Graph.degrees`.
+
+### Registry and API guards
+
+- Scan the `pivoterpy.algorithms` module attributes (not only `__all__`) and
+  fail if a public callable is neither registered in `KERNELS`/`ALIASES` nor in
+  `RUST_ONLY`.
+- Assert signatures stay aligned: both implementations accept `G` and return
+  the same container category (`array`, tuple, int), so adapters cannot drift.
+- Keep `RUST_ONLY` empty; if a Rust-only primitive is ever added, require a
+  reason string and a docs entry in the same test.
+
+### CI wiring
+
+- Run the suite twice in the wheel smoke job: as installed normally, and with
+  `PIVOTERPY_BACKEND=python`, so the env path is exercised end-to-end against
+  the shipped artifact.
+- Keep a manual/nightly `pytest -m slow` tier for the SNAP-subgraph cases.
+- Optional: golden counts for a handful of canonical graphs (karate, `K_7`, one
+  fixed seed) committed with the tests, regenerated only deliberately, so a
+  regression is visible even if the reference backend is temporarily broken.
+
+None of this needs new Rust code; the payoff is catching semantic-layer
+regressions (cleanup, derivation, remapping) that the current equality tests
+only see by accident.
+
+---
+
 ## Suggested order
 
 1. **Root batching for the tail.** Cuts per-root allocation and scheduling
@@ -314,3 +407,6 @@ This is packaging hygiene, independent of the performance work below.
 5. **Wheel builds on pull requests (section 3).** Independent of the above and
    cheap; do it before the next release so packaging failures stop surfacing
    after upload.
+6. **Expand the differential suite (section 4).** Mostly test-only work; the
+   meta-properties (relabeling, edge order, union additivity, slicing) are the
+   highest value per line.
