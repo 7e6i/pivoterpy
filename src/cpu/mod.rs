@@ -5,6 +5,7 @@
 //! global, vertex, and edge clique counting.
 
 pub mod core;
+pub mod engine;
 pub mod utils;
 
 pub use core::{count_edge, count_global, count_vertex};

@@ -1,33 +1,19 @@
-use fixedbitset::FixedBitSet;
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 use pyo3::exceptions::PyValueError;
 use pyo3::PyResult;
-//use std::time::Instant;
+use std::time::Instant;
 
 const INVALID: u32 = u32::MAX;
 
-/// Represents a node in the Succinct Clique Tree (SCT) for global clique counting.
-///
-/// Tracks the current set of candidate vertices (`label`), along with the number
-/// of pivot (`p`) and hold (`h`) vertices assigned along the path to this node.
-pub struct SCTnode {
-    pub label: FixedBitSet,
-    pub p: usize,
-    pub h: usize,
-}
-
-/// Represents a node in the Succinct Clique Tree (SCT) for local (vertex/edge) clique counting.
-///
-/// In addition to the current candidate `label` and counts (`p`, `h`), this structure
-/// tracks the exact history of pivot (`pv`) and hold (`hv`) vertex assignments required
-/// to attribute specific clique combinations to precise vertices or edges.
-pub struct SCTnodeChn {
-    pub label: FixedBitSet,
-    pub p: usize,
-    pub h: usize,
-    pub pv: Vec<usize>,
-    pub hv: Vec<usize>,
+/// Wall-clock breakdown of [`setup_graph`], used by the diagnostics output.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SetupStats {
+    pub csr_s: f64,
+    pub degen_s: f64,
+    pub prune_s: f64,
+    pub compact_s: f64,
+    pub degeneracy: usize,
 }
 
 /// Precomputes combinations (n choose r) up to `n` and `max_k` using Pascal's identity.
@@ -105,13 +91,13 @@ impl Csr {
 /// # Returns
 /// A tuple containing compressed full neighborhoods, compressed degeneracy
 /// (forward) neighborhoods, a mapping from new IDs back to original valid
-/// roots, and the effective `max_k`.
+/// roots, the effective `max_k`, and the phase timings.
 pub fn setup_graph(
     raw: &[u8],
     n: usize,
     min_k: usize,
     max_k: usize,
-) -> PyResult<(Csr, Csr, Vec<usize>, usize)> {
+) -> PyResult<(Csr, Csr, Vec<usize>, usize, SetupStats)> {
     if n > u32::MAX as usize {
         return Err(PyValueError::new_err(
             "graph has too many vertices for the uint32 backend",
@@ -124,6 +110,8 @@ pub fn setup_graph(
     }
 
     let m = raw.len() / 8;
+    let mut stats = SetupStats::default();
+    let phase = Instant::now();
 
     // ---------------------------------------------------------
     // 1. Build a flat CSR adjacency structure
@@ -166,10 +154,13 @@ pub fn setup_graph(
     for v in 0..n {
         nbrs[offsets[v]..offsets[v + 1]].sort_unstable();
     }
+    stats.csr_s = phase.elapsed().as_secs_f64();
 
     // ---------------------------------------------------------
     // 2. Batagelj-Zaversnik Degeneracy Ordering O(V + E)
     // ---------------------------------------------------------
+    let phase = Instant::now();
+
     let mut max_deg = 0;
     for &d in &degrees {
         if d as usize > max_deg { max_deg = d as usize; }
@@ -237,6 +228,10 @@ pub fn setup_graph(
         }
     }
 
+    stats.degen_s = phase.elapsed().as_secs_f64();
+    stats.degeneracy = degeneracy;
+    let phase = Instant::now();
+
     let effective_max_k = std::cmp::min(max_k, degeneracy + 1);
     let core_threshold = if min_k > 0 { min_k - 1 } else { 0 };
 
@@ -252,6 +247,8 @@ pub fn setup_graph(
     }
 
     let v_prime = valid_roots.len();
+    stats.prune_s = phase.elapsed().as_secs_f64();
+    let phase = Instant::now();
 
     // Two passes over the valid vertices build both compressed adjacencies
     // directly into flat CSR buffers: first count, then fill. This avoids
@@ -316,10 +313,12 @@ pub fn setup_graph(
     nbrs.truncate(w);
 
     // `offsets` and `degrees` are dropped here, before the search.
+    stats.compact_s = phase.elapsed().as_secs_f64();
     Ok((
         Csr { offsets: full_offsets, nbrs },
         Csr { offsets: degen_offsets, nbrs: degen_nbrs },
         valid_roots,
         effective_max_k,
+        stats,
     ))
 }

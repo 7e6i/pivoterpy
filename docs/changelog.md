@@ -8,6 +8,14 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 
 ### Changed
 
+- **Rust engine:** the three resolutions now share one driver and one SCT traversal (`src/cpu/engine.rs`); `count_global` / `count_vertex` / `count_edge` only supply their leaf attribution and output mapping. Global still runs without history vectors, so its hot path is unchanged. `setup_graph` also reports a phase breakdown.
+
+### Added
+
+- **`PIVOTERPY_VERBOSE`:** `1` prints setup/search/reduce timings to stderr, `2` adds weighted search progress. Rust backend only; results are never affected.
+
+### Changed (graph storage)
+
 - **Graph storage:** `Graph` now keeps edges in a flat native-endian `uint32` buffer instead of a `list[tuple[int, int]]`, cutting edge storage from ~64 bytes per edge to 8. `Graph.edges` is now a lazy `Sequence` view; use `list(G.edges)` to materialize it, or `G.edge_bytes()` for the raw buffer the Rust backend borrows.
 - **`from_edge_file()`:** new streaming constructor that reads a whitespace-delimited (optionally gzipped) edge list straight into compact storage without building a tuple list.
 - **`from_edge_list()`:** gained `deduplicate=False`; deduplication now uses NumPy when available.

@@ -140,5 +140,19 @@ The driver should:
 - Every new optimization is evaluated on both wall time and peak RSS; a time win
   that increases peak memory is not automatically a win.
 
-See [ideas.md](ideas.md) for the performance, memory, progress-reporting, and
-GPU work items this suite is meant to validate.
+## Watching a long run
+
+The driver captures the worker's stderr, so per-run diagnostics do not appear in
+the summary. To watch a long configuration live, either run the worker directly
+
+```bash
+PIVOTERPY_VERBOSE=2 .venv/bin/python stress/run_stress.py worker \
+    --graph com-lj --backend rust --procs 4 --min-k 3 --max-k 3
+```
+
+or temporarily let the harness inherit stderr. `PIVOTERPY_VERBOSE=1` gives stage
+timings; `=2` also prints weighted search progress (see
+[Usage](../docs/usage.md#debug-output)). Only the Rust backend implements it.
+
+See [ideas.md](ideas.md) for the performance, memory, and GPU work items this
+suite is meant to validate.

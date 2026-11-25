@@ -1,8 +1,9 @@
-# Performance, memory, simplification, and GPU ideas
+# Performance, memory, and GPU ideas
 
-Written against the post-P0 code (commit `4427768`). Items that have already
-landed are summarized once under [Already landed](#already-landed) and should
-not be re-proposed; everything else is open work.
+Written against the post-P0 code (compact graph storage, unified Rust engine,
+`PIVOTERPY_VERBOSE` diagnostics). Items that have already landed are summarized
+once under [Already landed](#already-landed) and should not be re-proposed;
+everything else is open work.
 
 Measurements below are global counts, `min_k=3, max_k=3`, Rust backend, `procs=4`,
 on this machine unless noted. Triangle totals were checked against SNAP.
@@ -15,9 +16,10 @@ on this machine unless noted. Triangle totals were checked against SNAP.
 | `com-orkut` | 117M | 2.76 GB | 188 s |
 | `com-friendster` | 1.8B | untested | untested |
 
-The current pain is **not memory** anymore. `com-lj` with default `min_k=None,
-max_k=None` (all clique sizes) ran 40+ minutes without finishing and without any
-output explaining which stage it was in. That motivates sections 1 and 2.
+The current pain is **not memory** anymore, and long runs now report their stage
+through `PIVOTERPY_VERBOSE`. `com-lj` with default `min_k=None, max_k=None` (all
+clique sizes) still takes a very long time, which motivates the GPU idea (section
+1) and the remaining search work (section 2).
 
 ---
 
@@ -33,6 +35,10 @@ output explaining which stage it was in. That motivates sections 1 and 2.
   so there is no PyO3 edge copy, no `Vec<Vec<u32>>`, and no `by_degrees`.
 - The Python backend is single-process; `procs` only controls Rayon.
 - The stress harness streams through `from_edge_file` and writes indented JSON.
+- The three Rust resolutions share one driver and one SCT traversal
+  (`src/cpu/engine.rs`); each only supplies leaf attribution and output mapping.
+- `PIVOTERPY_VERBOSE=1|2` prints stage timings and weighted search progress to
+  stderr (Rust only), including setup phase timings from `setup_graph`.
 
 Remaining known gaps from that work:
 
@@ -45,124 +51,7 @@ Remaining known gaps from that work:
 
 ---
 
-## 1. Status / progress reporting (`verbose` flag)
-
-Goal: a long run must say what stage it is in and roughly how much is left,
-without slowing the search and without changing results.
-
-### Proposed surface
-
-```python
-pivoter(G, resolution="g", backend="rust", procs=4, verbose=0)
-```
-
-- `verbose=0` — silent (today's behavior).
-- `verbose=1` — one line per major stage, with timings and sizes.
-- `verbose=2` — periodic progress while searching (default every ~2 s).
-
-Also honor `PIVOTERPY_VERBOSE=1|2` so CLI tools and the stress harness can enable
-it without threading a kwarg through. Everything goes to **stderr**; stdout and
-return values are unchanged.
-
-### Stages and where to hook them
-
-| Stage | Where | What to report |
-|---|---|---|
-| `load` | `Graph.from_edge_file` / harness | lines/s, `n`, `m`, elapsed (only at `verbose>=1`; cheap counters every ~1M lines) |
-| `solve` config | `solver._run` | backend, resolution, bumped `min_k`/`max_k`, `n`, `m` |
-| `setup` | `utils::setup_graph` | CSR build, degeneracy ordering, core pruning, compaction — each with `Instant`, plus `v_prime`, `max_p`, degeneracy, edge count kept |
-| `search` | `core::count_*` worker + poll loop | roots done / total, work %, elapsed, rate, ETA, largest remaining root |
-| `reduce` | `core::count_*` after the channel closes | map size, elapsed |
-| `derive/cleanup/remap` | `solver._coarser_counts`, `_cleanup`, `_remapping` | elapsed, entry counts |
-
-`setup_graph` used to have timing `println!`s (still commented at the top of
-`src/cpu/utils.rs`). Replace them with a returned `SetupStats` struct, and format
-once in Python.
-
-### Rust search progress: implementation sketch
-
-Every `count_*` already owns a main thread that polls `py.check_signals()` every
-50 ms while a Rayon worker thread runs (`src/cpu/core.rs:103-115, 318-330,
-~500-520`). That loop is the natural printer: it holds the GIL, it already wakes
-up on a fixed schedule, and it does not touch the hot path.
-
-```rust
-struct Progress {
-    phase: AtomicU8,          // 0 setup, 1 search, 2 reduce
-    roots_done: AtomicUsize,
-    work_done: AtomicU64,     // weighted units
-    total_roots: usize,
-    total_work: u64,
-    t0: Instant,              // set when search starts
-}
-```
-
-- Wrap the per-root map in `roots_done.fetch_add(1, Relaxed)` and
-  `work_done.fetch_add(weight, Relaxed)`, where `weight` is a monotone proxy for
-  that root's cost. Rayon's own task granularity does not help here because the
-  biggest root is a single task.
-- In the poll loop, every ~2 s (track the last print time), read the counters and
-  print one line. `Relaxed` is fine; these are diagnostics.
-- Keep the existing 50 ms wakeup so Ctrl+C stays responsive. Do not print from
-  inside `branch_*`; that would contend on a shared stream.
-
-Example output:
-
-```
-[pivoter] setup: n=3997962 m=34681189 csr 6.1s degen 9.4s prune 2.2s compact 9.1s
-          v'=... max_p=... degeneracy=...
-[pivoter] search: 812/3980000 roots (0.4% work) 142.3s 5.7 roots/s eta ~3h12m
-[pivoter] reduce: 0.3s | total 171.4s
-```
-
-### Choosing the work weight (ETA quality)
-
-Roots are processed largest-first (`.rev()` in `core.rs`), and per-root cost is
-strongly superlinear in `c = len(degen_nbhds[v])` (worst case `2^c`, in practice
-clique-density dependent). Consequences:
-
-- `roots_done / total_roots` is a terrible ETA: the first 0.1% of roots may be
-  most of the work, and progress would sit near 0% for hours.
-- Use a precomputed cost proxy at setup time, e.g. `w(v) = c^2` or
-  `w(v) = sum_{u in degen_nbhds[v]} deg(u)`, and report
-  `work_done / total_work`. Document that it is a heuristic.
-- Report the largest remaining root size as a separate "long pole" indicator.
-- Optional refinement: after the first N finished roots, fit a tiny cost model
-  (`time ~ a + b*w`) from observed per-root durations and re-estimate. Persisting
-  the histogram per (graph fingerprint, resolution, k) would make repeat runs
-  show a useful ETA immediately.
-
-### Python backend
-
-`PythonKernel.execute` loops over `valid_roots` serially; print every
-`max(1, len(valid_roots)//100)` roots when `verbose>=2`. Same stage lines from
-`solver._run`. No atomics needed.
-
-### Stress harness
-
-- Add `--verbose` to the driver and forward it to the worker (env var or flag),
-  so stderr from the subprocess shows live progress.
-- Record `phases: {load, setup, search, reduce, derive, cleanup, remap}` and the
-  per-root cost histogram in the result JSON when verbose. Timings do not change
-  results, but keeping them separate from the existing `solve_s` keeps old and
-  new results comparable.
-- The histogram is also the input to the GPU decision in section 2, so build it
-  once and reuse it.
-
-### Pitfalls
-
-- Do not let progress printing serialize the search: all printing happens on the
-  poll thread, never on Rayon workers.
-- Cap output to one line per interval and avoid carriage-return spam when stderr
-  is not a TTY.
-- `verbose` must not change the returned counts or allocation behavior (no
-  enabling of otherwise-dead structures).
-- Make the flag available through the stress harness and the CLI, not just the
-  Python API, or the 40-minute run still has no feedback.
-
----
-
-## 2. GPU idea: offload short-but-wide roots
+## 1. GPU idea: offload short-but-wide roots
 
 ### What would fit a GPU
 
@@ -183,7 +72,8 @@ is where the current CPU code already spends most of its time and where its
 pivoting/pruning is strongest. Those roots do not fit on a GPU well (`c^2/8`
 bytes of local bitsets alone). So the realistic design is **hybrid**: CPU keeps
 the heavy roots, GPU takes the tail. That also means the payoff depends entirely
-on the cost histogram — hence section 1 first.
+on the root-cost distribution, which `PIVOTERPY_VERBOSE=2` now reports as weighted
+search progress — but it does not yet emit the per-root histogram itself.
 
 ### Kernel shapes that are plausible
 
@@ -259,7 +149,8 @@ building the batch and reject roots that do not satisfy it.
 
 ### Experiment sequence
 
-1. Emit the root-cost histogram and per-root timings from section 1 on
+1. Emit a root-cost histogram and per-root timings (behind
+   `PIVOTERPY_VERBOSE`, alongside the existing weighted progress) on
    `as-skitter`, `com-lj`, `com-orkut`.
 2. Answer: what fraction of wall time is in roots with `c <= 64`? If it is under
    ~10-20%, a GPU backend cannot matter much; if it is 50%+, it is promising.
@@ -288,7 +179,7 @@ combined with a GPU later (the GPU bitmask layout is identical).
 
 ---
 
-## 3. Remaining CPU and memory work
+## 2. Remaining CPU and memory work
 
 Ordered by expected impact given the current 2.76 GB peak on orkut.
 
@@ -314,9 +205,10 @@ slice plumbing.
 - A single huge root still needs `c^2/8` bytes of local bitsets (10k candidates
   ~12.5 MB; 100k ~1.25 GB), so a memory-aware scheduler should keep `procs` high
   for small roots and throttle the giants.
-- For `vertex`/`edge`, Rayon currently keeps one `HashMap<_, Vec<BigUint>>`
-  accumulator **per thread** (`core.rs:290-312, 521-543`), so nearly-final result
-  memory is multiplied by `procs` during reduction. Batch merging avoids that.
+- For `vertex`/`edge`, Rayon keeps one `HashMap<_, Vec<BigUint>>` accumulator
+  **per thread** (the `fold`/`reduce` step in `engine::run`), so nearly-final
+  result memory is multiplied by `procs` during reduction. Batch merging avoids
+  that.
 - Optional `components=True` for multi-component graphs: exact (`global_counts`
   is additive, and vertex/edge key sets are disjoint), but it does not help a
   giant component like orkut's. Root batching is the general answer.
@@ -337,17 +229,15 @@ Independent of the search, and it can dominate for `edge` resolution:
 
 ### P2 — Search-loop refinements
 
-- Reuse scratch bitsets instead of `label.clone()` per candidate
-  (`core.rs:174, 185, 191, 199` and the matching spots in the vertex/edge
-  branches).
-- Replace `pv.clone()` / `hv.clone()` per child (`core.rs:420-440`, and its
-  vertex/edge twins) with a parent-linked path structure; on dense graphs this is
-  a large transient cost.
+- Reuse scratch bitsets instead of `label.clone()` per candidate in
+  `engine::branch` (pivot probe, `p_label`, `h_cands`, `h_label`).
+- Replace the `pv`/`hv` clones per child in `engine::branch` with a
+  parent-linked path structure; on dense graphs this is a large transient cost.
 - Hybrid local adjacency: sorted `Vec<u32>` rows for sparse local subgraphs,
   bitsets only when dense (overlaps with the "cheaper alternatives" above).
-- `precompute_ncr` allocates `(max_p+1) x (max_k+1)` `BigUint`s
-  (`utils.rs:48`) and flattens poorly (`Vec<Vec<_>>`). Flatten the table, and use
-  `u64`/`u128` cells below a bound with `BigUint` only above it.
+- `precompute_ncr` allocates `(max_p+1) x (max_k+1)` `BigUint`s and is stored as
+  `Vec<Vec<_>>`. Flatten the table into one buffer, and use `u64`/`u128` cells
+  below a bound with `BigUint` only above it.
 
 ### P2 — Width-adaptive counting (BigUint fast path)
 
@@ -361,8 +251,8 @@ Exact fast path:
    `sum_{i=0}^{min(c, max_k-1)} C(c, i)` using saturating `u128`, early-exiting
    once it passes `u64::MAX`. O(`max_k`) per root, negligible.
 2. Dispatch per root: `u64` counters when the bound fits, `BigUint` otherwise.
-   Factor the branch code over a small count trait (or macro) so the three
-   `branch_*` functions are not triplicated.
+   The traversal is now shared, so this is a count-type parameter on `Resolution`
+   rather than triplicated code.
 3. Simpler variant: accumulate in `u64` with `checked_add` plus a per-root
    overflow flag; recompute only overflowing roots with `BigUint`.
 
@@ -379,145 +269,7 @@ The three ID mappings are fine and none forces `BigUint`:
 
 ---
 
-## 4. Codebase simplification: unify the three Rust resolutions
-
-`src/cpu/core.rs` is 691 lines, of which ~645 are three drivers and three branch
-functions. The algorithmic differences are real (global counts combinatorially
-without history, vertex attributes to `pv`/`hv`, edge attributes to pairs in
-`hv`), but the structure around them is ~85% duplicated. Concretely:
-
-- **Drivers** (`count_global` ~104 lines, `count_vertex` ~128, `count_edge`
-  ~119) repeat: `setup_graph`, `max_p`, `v_prime`, `cancel`/`mpsc`/`thread::
-  spawn`/Rayon pool, `into_par_iter`, per-root local-adjacency build, the
-  `py.check_signals()` poll loop, and trailing-zero truncation. Only the
-  accumulator type, the `fold`+`reduce` merge, and the output key mapping differ.
-- **Branches** (`branch_global` ~84, `branch_vertex` ~100, `branch_edge` ~110)
-  repeat pivot selection, the `p`/`h` split, `excluded_holds`, the stack loop and
-  cancellation. Only the `size == 0` leaf block differs.
-- The `HashMap` merge loop is copy-pasted four times (two `fold`s, two `reduce`s).
-- `SCTnode` vs `SCTnodeChn` in `utils.rs` duplicate the same three fields.
-- The Python backend mirrors the triple structure (`_branch_global`,
-  `_branch_vertex`, `_branch_edge`).
-
-Drift already exists where the copies diverge, and that is where bugs hide:
-
-- `.rev()` on roots in global/vertex but not edge (harmless today, inconsistent).
-- Leaf guards differ: global checks `k >= min_k && k <= max_k`, vertex checks
-  `i > 0 && p > 0`, edge adds `k < 2` and falls back to `ncr_table[0][0]`.
-- The `min_k`/`max_k` window is re-expressed in three places.
-
-### What cannot be merged
-
-Global is deliberately cheaper: no history vectors, one binomial lookup per leaf.
-Forcing it through the vertex attribution would add history to the hot path and is
-a real regression. So merge the scaffolding, not the leaf math.
-
-### Target shape
-
-```
-src/cpu/
-  mod.rs      exports unchanged
-  utils.rs    setup_graph, Csr, precompute_ncr  (node types move out)
-  engine.rs   NEW: one driver + one traversal + merge helpers
-  core.rs     three #[pyfunction] wrappers + three Resolution impls
-```
-
-1. **One node struct, optional history.**
-
-   ```rust
-   pub struct SctNode {
-       pub label: FixedBitSet,
-       pub p: usize,
-       pub h: usize,
-       pub history: Option<History>,   // None for global, Some for vertex/edge
-   }
-   pub struct History { pub pv: Vec<usize>, pub hv: Vec<usize> }
-   ```
-
-   Global gets `None`, so it never allocates history. Cost is a 24-byte `Option`
-   per stack entry and a trivial `None` clone, negligible against `FixedBitSet`.
-   If profiling ever objects, split into two node types later; start simple.
-
-2. **One traversal.**
-
-   ```rust
-   fn branch<R: Resolution>(r: &R, root: SctNode, nbhds: &[FixedBitSet],
-                            min_k: usize, max_k: usize,
-                            cancel: &AtomicBool, ncr: &Ncr) -> R::Acc
-   ```
-
-   The traversal computes `max_i = min(p, max_k - h)` and the `min_k`/`max_k`
-   window once, then calls `r.record_leaf(&node, p, h, max_i, ncr, &mut acc)`.
-   This unifies the three divergent guard sets into one place.
-
-3. **One driver.**
-
-   ```rust
-   fn run<R: Resolution>(py: Python, raw: &[u8], n: usize, procs: usize,
-                         min_k: usize, max_k: usize, r: R) -> PyResult<R::Output>
-   ```
-
-   Owns setup, thread/channel/pool, NCR table, root iteration (`.rev()` for all),
-   local-adjacency build, poll loop and `r.finish(...)`. The `fold`/`reduce`
-   copies collapse behind
-
-   ```rust
-   trait Mergeable: Default + Send { fn merge(&mut self, other: Self); }
-   ```
-
-   with one impl for `Vec<BigUint>` and one generic
-   `impl<K: Eq + Hash + Send> Mergeable for HashMap<K, Vec<BigUint>>`.
-
-4. **Shared helpers.** `build_local_nbhds(cands, &Csr)`, and
-   `truncate_trailing_zeros(&mut Vec<BigUint>) -> bool` (currently three copies).
-   Keep `type Ncr = Vec<Vec<BigUint>>` as an alias so the table-flattening idea
-   above can land without touching call sites.
-
-Each resolution impl then supplies only: accumulator type, root seed (`None` vs
-`hv = [new_v]`), `record_leaf`, and `finish` (truncate, remap keys, normalize
-edges).
-
-### Sequencing (each step independently verifiable)
-
-1. **Global only.** Add `engine.rs`, port `count_global`, leave the other two
-   alone; run the 41 tests and the three existing baselines (`com-dblp`,
-   `as-skitter`, `com-orkut` triangle-only), comparing counts *and* `solve_s`.
-   This proves the generic code monomorphizes to today's hot path.
-2. **Vertex.** Port `count_vertex`; run `test_vertex.py` plus the EC/curvature
-   and derivation tests.
-3. **Edge.** Port `count_edge`; run `test_edge.py` and edge→vertex→global checks.
-4. **Cleanup.** Delete old `branch_*` and the two node structs; `cargo clippy`
-   for dead code; confirm `_rs_backend.py` needed no change.
-
-A small `tests/test_engine_equivalence.py` that cross-checks the handshake
-identities on a few random dense/sparse graphs is cheap insurance and survives
-the refactor.
-
-### Non-goals for this pass
-
-- No `u64`/`BigUint` width dispatch (it would double the leaf variants).
-- No change to `setup_graph`, the CSR layout, or the second-adjacency-copy work.
-- No Python backend unification (mirror the design later if it earns its keep).
-- No API renames; `#[pyfunction]` signatures stay byte-compatible.
-- `edge` stays a full instantiation, just no longer its own driver.
-
-### Risks
-
-- **History leaking into global:** `debug_assert!(history.is_none())` in
-  `branch`, and confirm orkut/skitter `solve_s` stays within noise.
-- **Cancellation semantics:** global returns an empty vec, vertex/edge an empty
-  map; `Mergeable::default()` covers all three, keep the behavior.
-- **Root order:** edge switching to descending is scheduling-only, not results.
-- **Leaf equivalence:** the `ncr` index guards are the real risk, so keep steps
-  1–3 as separate commits with their own test run.
-
-Expected result: ~691 → ~350-400 lines in `core.rs`, one traversal, one driver,
-uniform bounds, no API change — and one poll loop where the section 1 progress
-hooks can live.
-
----
-
-## 5. Remove the docs website; keep plain Markdown in `docs/`
+## 3. Remove the docs website; keep plain Markdown in `docs/`
 
 The documentation currently depends on a static-site generator, GitHub Pages, and
 a separate build workflow:
@@ -579,19 +331,13 @@ sure the README/PyPI links resolve, and click through `docs/` on GitHub.
 
 ## Suggested order
 
-1. **Unify the three Rust resolutions (section 4).** Do this *before* the
-   verbose hooks, so progress reporting lands in one driver instead of three,
-   and the leaf guards stop drifting.
-2. **`verbose` flag + stage timings + root-cost histogram.** Cheap, unblocks
-   everything else, and directly addresses the "40 minutes with no output"
-   problem.
-3. **Root batching for the tail + degeneracy-rank relabeling.** Cuts both time
+1. **Root batching for the tail + degeneracy-rank relabeling.** Cuts both time
    overhead and the remaining adjacency memory.
-4. **Fix `_cleanup`/`_remapping` and add a compact `edge` output.** Only if
+2. **Fix `_cleanup`/`_remapping` and add a compact `edge` output.** Only if
    local resolutions matter at SNAP scale.
-5. **GPU prototype for `k=3` tail roots**, then decide with the histogram
-   whether kernel B is worth it.
-6. Width-adaptive `u64`/`BigUint` if profiling shows big-int cost is real
+3. **GPU prototype for `k=3` tail roots**, using a per-root cost histogram from
+   the `PIVOTERPY_VERBOSE` path, then decide whether kernel B is worth it.
+4. Width-adaptive `u64`/`BigUint` if profiling shows big-int cost is real
    (profile first; do not assume).
-7. **Drop the docs website (section 5).** Independent of everything above and
+5. **Drop the docs website (section 3).** Independent of everything above and
    can happen at any time; it is pure maintenance removal.
