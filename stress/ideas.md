@@ -260,6 +260,47 @@ The three ID mappings are fine and none forces `BigUint`:
 
 ---
 
+## 3. CI: build wheels on pull requests
+
+The wheel matrix currently runs only on `release: published` (via
+`publish.yml`) and on manual `workflow_dispatch` (via `test-build.yml`). A broken
+tag, a missing platform, or a packaging regression is therefore discovered *after*
+the release is created, and PyPI will not accept a re-upload of the same version.
+
+Cheap fix: add a `pull_request` trigger with path filters so the build only runs
+when it can actually be affected:
+
+```yaml
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'python/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'pyproject.toml'
+      - '.github/workflows/**'
+```
+
+Full matrix cost is roughly 4 builds (x86_64/aarch64 gnu, x86_64 musl, macOS
+universal2, Windows x64, sdist) plus 3 install tests. If that is too much for
+every PR, split it:
+
+- **PR**: build one wheel (linux x86_64) plus sdist, install it on ubuntu, run
+  `pytest`. Catches the common breakages (missing module, bad `[tool.maturin]`
+  config, extension not linked) in one job pair.
+- **Release/manual**: the full `wheels.yml` matrix and all three install tests.
+
+Other cheap wins once this exists: `concurrency: {group: wheels-${{ github.head_ref }},
+cancel-in-progress: true}` so force-pushes do not queue redundant builds, and
+caching via the existing `Swatinem/rust-cache` keys (already per target).
+
+This is packaging hygiene, independent of the performance work below.
+
+---
+
 ## Suggested order
 
 1. **Root batching for the tail.** Cuts per-root allocation and scheduling
@@ -270,3 +311,6 @@ The three ID mappings are fine and none forces `BigUint`:
    the `PIVOTERPY_VERBOSE` path, then decide whether kernel B is worth it.
 4. Width-adaptive `u64`/`BigUint` if profiling shows big-int cost is real
    (profile first; do not assume).
+5. **Wheel builds on pull requests (section 3).** Independent of the above and
+   cheap; do it before the next release so packaging failures stop surfacing
+   after upload.
