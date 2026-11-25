@@ -1,15 +1,16 @@
 # pivoterpy.graph
 
-The `graph` module defines the `Graph` container and its constructors. The constructors are module-level functions, re-exported at package level, so both spellings refer to the same object:
+The `graph` module defines the `Graph` container and its constructors. It is the **only** place they live:
 
 ```python
 import pivoterpy as pvt
-from pivoterpy.graph import Graph, from_file
 
-G = pvt.from_file("edges.txt")
+G = pvt.graph.from_file("edges.txt")
+H = pvt.graph.from_edge_list([(0, 1), (1, 2)])
+assert isinstance(G, pvt.graph.Graph)
 ```
 
-> **3.0 changes:** constructors are no longer classmethods (`Graph.from_edge_list` is gone), `from_edge_file` is now `from_file`, `degrees` is lazy, and `nodes` may be a `range` rather than a list.
+> **3.0 changes:** `Graph` and the constructors are no longer re-exported at package level (`pvt.Graph`, `pvt.from_file`, … are gone). Use `pivoterpy.graph.*`. Classmethods (`Graph.from_edge_list`) are also gone, and `from_edge_file` is renamed to `from_file`. `degrees` is lazy and `nodes` may be a `range` rather than a list.
 
 ---
 
@@ -56,7 +57,7 @@ Builds a graph from an iterable of arbitrary integer label pairs. Labels are com
 
 ```python
 import pivoterpy as pvt
-G = pvt.from_edge_list([(0, 1), (1, 2), (5, 0)])
+G = pvt.graph.from_edge_list([(0, 1), (1, 2), (5, 0)])
 ```
 
 Duplicate removal uses NumPy `unique` on packed 64-bit keys when NumPy is installed, and a compact `set` otherwise. Raises `ValueError` if no valid edges remain.
@@ -82,8 +83,8 @@ The bulk fast path. Streams an edge list straight into the compact buffer; it ne
 | `progress` | Optional `callable(edges_read, n_hint)` called about every million edges and once at the end. |
 
 ```python
-G = pvt.from_file("stress/data/com-orkut.ungraph.txt.gz")            # labels compressed
-G = pvt.from_file("normalized.bin.txt", n=3_072_441, labels="dense") # no label map
+G = pvt.graph.from_file("stress/data/com-orkut.ungraph.txt.gz")            # labels compressed
+G = pvt.graph.from_file("normalized.bin.txt", n=3_072_441, labels="dense") # no label map
 ```
 
 `labels="dense"` is the fastest path but requires the ids in the file to already be `0..n-1`. Many SNAP files use sparse labels (for example `com-dblp` has 317,080 vertices but labels up to 425,956), so they need `labels="map"` or the default `auto` without `n`.
@@ -101,7 +102,7 @@ from_buffer(raw, n, nodes=None, *, validate=False) -> Graph
 Wraps an already-normalized flat `uint32` edge buffer: interleaved `u, v` pairs with `u < v`, no self-loops, no duplicates.
 
 ```python
-G = pvt.from_buffer(open("edges.u32", "rb").read(), n=1_000_000)
+G = pvt.graph.from_buffer(open("edges.u32", "rb").read(), n=1_000_000)
 ```
 
 `bytes` input is used without copying; other buffer objects are copied once. This is how to load a pre-normalized binary file with no parsing at all. With `validate=True` every endpoint is bounds-checked (O(m)).
@@ -118,7 +119,7 @@ Expects a square matrix. Only the **strict upper triangle** is read; an edge `(i
 
 ```python
 matrix = [[0, 1, 0], [1, 0, 1], [0, 1, 0]]
-G = pvt.from_adj_matrix(matrix)
+G = pvt.graph.from_adj_matrix(matrix)
 ```
 
 ---
@@ -133,7 +134,7 @@ Imports `G.edges` and preserves the NetworkX node labels in `Graph.nodes`, so ar
 
 ```python
 import networkx as nx
-G = pvt.from_networkx(nx.karate_club_graph())
+G = pvt.graph.from_networkx(nx.karate_club_graph())
 ```
 
 NetworkX is optional; install it when you use this constructor.

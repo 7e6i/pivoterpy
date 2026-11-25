@@ -23,7 +23,7 @@ From source (needs [Rust](https://www.rust-lang.org/) + [Maturin](https://www.ma
 ```python
 import pivoterpy as pvt
 
-G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0)])
+G = pvt.graph.from_edge_list([(0, 1), (1, 2), (2, 0)])
 P = pvt.pivoter(G)  # default: resolution="global", backend="rust"
 
 # P.global_counts[k] == number of k-cliques

@@ -5,12 +5,13 @@ count and the label mapping, and nothing else. Degrees are computed on first
 access (by the selected backend) rather than eagerly, and edges are exposed
 through a lazy view so a large graph never materializes Python tuples.
 
-Constructors are module-level functions and are re-exported at package level::
+Constructors are module-level functions in this module and are not re-exported
+at package level::
 
     import pivoterpy as pvt
-    G = pvt.from_file("edges.txt")          # bulk fast path
-    G = pvt.from_edge_list([(0, 1), (1, 2)])  # convenience
-    G = pvt.from_buffer(raw, n)             # already-normalized buffer
+    G = pvt.graph.from_file("edges.txt")          # bulk fast path
+    G = pvt.graph.from_edge_list([(0, 1), (1, 2)])  # convenience
+    G = pvt.graph.from_buffer(raw, n)             # already-normalized buffer
 """
 
 from array import array as _array

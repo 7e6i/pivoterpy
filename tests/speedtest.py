@@ -24,7 +24,7 @@ def main():
     print(f"disk: {time() - t0:.3f}")
 
     t0 = time()
-    G = pvt.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(edges)
     print(f"graph: {time() - t0:.3f}")
 
 

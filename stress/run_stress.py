@@ -114,7 +114,7 @@ def run_worker(args: argparse.Namespace) -> int:
         # Stream straight into the compact Graph; never materialize Python
         # tuples for the whole edge list. SNAP files are already simple.
         t0 = time.perf_counter()
-        G = pvt.from_file(path)
+        G = pvt.graph.from_file(path)
         record["load_s"] = round(time.perf_counter() - t0, 3)
 
         record["n"] = G.n

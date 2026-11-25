@@ -33,7 +33,7 @@ clique sizes) still takes a very long time, which motivates the GPU idea (sectio
   are the fast paths. `from_file` reads binary, supports `labels="dense"` to
   skip the dictionary and a `progress` callback, and keeps dedup opt-in;
   `from_buffer` wraps an already-normalized buffer (zero-copy for `bytes`).
-  Constructors are module-level functions re-exported at package level.
+  Constructors and `Graph` live only in `pivoterpy.graph` (`pvt.graph.from_file`, `pvt.graph.Graph`); there are no top-level aliases.
 - Rust kernels take `&Bound<PyBytes>`; `setup_graph` builds flat CSR
   (`offsets` + `nbrs`, `u32` neighbors) and compacts full neighborhoods in place,
   so there is no PyO3 edge copy, no `Vec<Vec<u32>>`, and no `by_degrees`.

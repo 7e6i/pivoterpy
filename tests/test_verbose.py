@@ -10,7 +10,7 @@ import pivoterpy as pvt
 
 @pytest.fixture
 def graph():
-    return pvt.from_edge_list(list(nx.karate_club_graph().edges()))
+    return pvt.graph.from_edge_list(list(nx.karate_club_graph().edges()))
 
 
 @pytest.mark.parametrize("level", ["1", "2"])

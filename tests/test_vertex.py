@@ -47,7 +47,7 @@ def karate_graph():
 def test_complete_symmetry(complete_graph, backend):
     """Proves that a mathematically perfect dense graph returns identical arrays for all nodes."""
     edges, expected_v_counts, expected_global = complete_graph
-    G = pvt.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(edges)
 
     P = pvt.pivoter(G, resolution="v", backend=backend)
     
@@ -70,7 +70,7 @@ def test_sparse_dictionary(asymmetric_sparse_graph, backend):
     2. Nodes with NO cliques are completely omitted from the dictionary (Memory Saver).
     3. Trailing zeros are stripped accurately per-vertex.
     """
-    G = pvt.from_edge_list(asymmetric_sparse_graph)
+    G = pvt.graph.from_edge_list(asymmetric_sparse_graph)
     P = pvt.pivoter(G, resolution="v", backend=backend)
 
     # Node 30 (originally 3) has degree 1 and 0 triangles. 
@@ -94,7 +94,7 @@ def test_karate_global_derivation(karate_graph, backend):
     Cross-validates the engine against itself. Proves that summing the 
     vertex counts dynamically derives the exact same array as the `global` resolution.
     """
-    G = pvt.from_edge_list(karate_graph)
+    G = pvt.graph.from_edge_list(karate_graph)
 
     # Run the ultra-fast global engine
     P_global = pvt.pivoter(G, resolution="g", backend=backend)
@@ -118,7 +118,7 @@ def test_karate_global_derivation(karate_graph, backend):
 def test_vertex_slices(complete_graph, backend, min_k, max_k, expected):
     """Tests combinatorial slicing boundaries specifically applied to vertex dictionaries."""
     edges, _, _ = complete_graph
-    G = pvt.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(edges)
 
     P = pvt.pivoter(G, resolution="v", min_k=min_k, max_k=max_k, backend=backend)
     

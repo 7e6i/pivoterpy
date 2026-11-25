@@ -32,7 +32,7 @@ def test_singleton(backend):
     """Tests extreme contiguous ID compression and base trivial counts."""
     # Using 1e100 proves the Graph object successfully compresses massive ID gaps
     n, edges, counts = 2, [(0, int(1e100))], [1, 2, 1]
-    G = pvt.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(edges)
 
     P = pvt.pivoter(G, backend=backend)
     assert P.global_counts == counts
@@ -48,7 +48,7 @@ def test_singleton(backend):
 def test_complete(complete_graph, backend):
     """Tests a dense graph where every possible combination is a clique."""
     n, edges, counts = complete_graph
-    G = pvt.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(edges)
 
     # 1. Default Run
     P = pvt.pivoter(G, backend=backend)
@@ -81,7 +81,7 @@ def test_karate_slices(karate_graph, backend, min_k, max_k, expected):
     without doing 600+ redundant DFS runs.
     """
     _, edges, _ = karate_graph
-    G = pvt.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(edges)
 
     P = pvt.pivoter(G, min_k=min_k, max_k=max_k, backend=backend)
     

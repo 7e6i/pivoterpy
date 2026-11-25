@@ -11,7 +11,7 @@ Exact clique counting in Python and Rust, powered by the Pivoter algorithm. One 
 ```python
 import pivoterpy as pvt
 
-G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0)])
+G = pvt.graph.from_edge_list([(0, 1), (1, 2), (2, 0)])
 P = pvt.pivoter(G)
 print(P.global_counts)
 ```

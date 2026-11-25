@@ -7,7 +7,7 @@
 
 Optional:
 
-- **NetworkX** if you use `pvt.from_networkx`
+- **NetworkX** if you use `pvt.graph.from_networkx`
 - **NumPy** if you build graphs from `ndarray` adjacency matrices (anything that indexes like a square matrix works)
 
 ## Install from PyPI
@@ -53,7 +53,7 @@ If you cannot build or import the Rust extension, the pure-Python reference impl
 ```python
 import pivoterpy as pvt
 
-G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0)])
+G = pvt.graph.from_edge_list([(0, 1), (1, 2), (2, 0)])
 P = pvt.pivoter(G, backend="python")
 ```
 
@@ -82,7 +82,7 @@ pytest
 ```python
 import pivoterpy as pvt
 
-G = pvt.from_adj_matrix(
+G = pvt.graph.from_adj_matrix(
     [
         [0, 1, 1],
         [1, 0, 1],

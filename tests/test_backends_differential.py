@@ -45,7 +45,7 @@ def _later_neighbor_counts(G, order):
 @pytest.mark.parametrize("resolution", ["global", "vertex", "edge"])
 @pytest.mark.parametrize("bounds", [(None, None), (3, 3), (4, 5)])
 def test_counting_parity(seed, resolution, bounds):
-    G = pvt.from_edge_list(_edges(seed))
+    G = pvt.graph.from_edge_list(_edges(seed))
     min_k, max_k = bounds
     if (min_k is not None and min_k > G.n) or (max_k is not None and max_k > G.n):
         pytest.skip("bounds exceed the compressed graph size")
@@ -65,7 +65,7 @@ def test_counting_parity(seed, resolution, bounds):
 
 
 def test_counting_parity_with_isolated_vertices():
-    G = pvt.Graph([(0, 1), (1, 2)], n=5)
+    G = pvt.graph.Graph([(0, 1), (1, 2)], n=5)
     rust = pvt.pivoter(G, backend="rust")
     reference = pvt.pivoter(G, backend="python")
     assert rust.global_counts == reference.global_counts == [1, 5, 2]
@@ -73,14 +73,14 @@ def test_counting_parity_with_isolated_vertices():
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_degree_parity(seed):
-    G = pvt.from_edge_list(_edges(seed))
+    G = pvt.graph.from_edge_list(_edges(seed))
     rust_impl, reference_impl = _dispatch.KERNELS["degrees"]
     assert list(rust_impl(G)) == list(reference_impl(G))
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_degeneracy_parity(seed):
-    G = pvt.from_edge_list(_edges(seed))
+    G = pvt.graph.from_edge_list(_edges(seed))
     rust_impl, reference_impl = _dispatch.KERNELS["degeneracy"]
 
     rust_order, rust_cores, rust_value = rust_impl(G)
@@ -96,7 +96,7 @@ def test_degeneracy_parity(seed):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_degeneracy_ordering_is_valid(seed):
-    G = pvt.from_edge_list(_edges(seed))
+    G = pvt.graph.from_edge_list(_edges(seed))
     rust_impl, reference_impl = _dispatch.KERNELS["degeneracy"]
 
     for order, cores, value in (rust_impl(G), reference_impl(G)):
@@ -107,7 +107,7 @@ def test_degeneracy_ordering_is_valid(seed):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_triangle_parity(seed):
-    G = pvt.from_edge_list(_edges(seed))
+    G = pvt.graph.from_edge_list(_edges(seed))
     rust_impl, reference_impl = _dispatch.KERNELS["triangles"]
     expected = reference_impl(G)
     assert rust_impl(G) == expected
@@ -117,14 +117,14 @@ def test_triangle_parity(seed):
 
 
 def test_triangle_kernel_matches_global_counts():
-    G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4)])
+    G = pvt.graph.from_edge_list([(0, 1), (1, 2), (2, 0), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4)])
     counts = pvt.pivoter(G, min_k=3, max_k=3, backend="rust").global_counts
     expected = counts[3] if len(counts) > 3 else 0
     assert pvt.algorithms.triangles(G, procs=2) == expected
 
 
 def test_env_switches_algorithms_and_pivoter(monkeypatch):
-    G = pvt.from_edge_list(_edges(1))
+    G = pvt.graph.from_edge_list(_edges(1))
     monkeypatch.setenv("PIVOTERPY_BACKEND", "python")
 
     _, reference_degrees = _dispatch.KERNELS["degrees"]
@@ -133,7 +133,7 @@ def test_env_switches_algorithms_and_pivoter(monkeypatch):
 
 
 def test_explicit_backend_overrides_env(monkeypatch):
-    G = pvt.from_edge_list(_edges(2))
+    G = pvt.graph.from_edge_list(_edges(2))
     monkeypatch.setenv("PIVOTERPY_BACKEND", "python")
     assert pvt.pivoter(G, backend="rust").global_counts == pvt.pivoter(
         G, backend="python"

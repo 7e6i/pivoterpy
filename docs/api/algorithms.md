@@ -5,7 +5,7 @@ Graph primitives that the clique pipeline already computes, exposed for reuse. T
 ```python
 import pivoterpy as pvt
 
-G = pvt.from_file("graph.txt")
+G = pvt.graph.from_file("graph.txt")
 
 degree = pvt.algorithms.degrees(G)          # array('I'), indexed by internal id
 deg = pvt.algorithms.degeneracy(G)          # Degeneracy(ordering, core_numbers, degeneracy)

@@ -11,7 +11,7 @@ Stateful object constructed with a graph and options; counting runs immediately 
 ```python
 import pivoterpy as pvt
 
-G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0)])
+G = pvt.graph.from_edge_list([(0, 1), (1, 2), (2, 0)])
 P = pvt.pivoter(
     G,
     resolution="global",
@@ -61,7 +61,7 @@ When a property is not meaningful for the chosen resolution, the underlying fiel
 ```python
 import pivoterpy as pvt
 
-G = pvt.from_edge_list([(0, 1), (1, 2), (2, 0)])
+G = pvt.graph.from_edge_list([(0, 1), (1, 2), (2, 0)])
 P = pvt.pivoter(G, resolution="vertex", backend="python")
 assert P.global_counts is not None
 assert 0 in P.vertex_counts

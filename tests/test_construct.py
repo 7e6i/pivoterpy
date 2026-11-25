@@ -22,7 +22,7 @@ def karate_graph():
 def test_networkx(karate_graph):
     K, expected_edges, expected_degrees = karate_graph
 
-    G = pvt.from_networkx(K)
+    G = pvt.graph.from_networkx(K)
 
     assert G.n == K.number_of_nodes()
     assert G.m == K.number_of_edges()
@@ -40,7 +40,7 @@ def test_adj_matrix(karate_graph):
     # Convert to dense matrix
     adj_matrix = nx.to_numpy_array(K).tolist()
     
-    G = pvt.from_adj_matrix(adj_matrix)
+    G = pvt.graph.from_adj_matrix(adj_matrix)
     
     assert G.n == K.number_of_nodes()
     assert G.m == K.number_of_edges()
@@ -51,7 +51,7 @@ def test_adj_matrix(karate_graph):
 def test_edge_list_standard(karate_graph):
     K, expected_edges, expected_degrees = karate_graph
     
-    G = pvt.from_edge_list(list(K.edges()))
+    G = pvt.graph.from_edge_list(list(K.edges()))
  
     assert G.n == K.number_of_nodes()
     assert G.m == K.number_of_edges()
@@ -84,7 +84,7 @@ def test_edge_list_mapping(karate_graph):
     # Corrupt the node IDs by multiplying them by 100 (e.g., node 1 becomes 100)
     messy_edges = [(u * 100, v * 100) for u, v in K.edges()]
     
-    G = pvt.from_edge_list(messy_edges)
+    G = pvt.graph.from_edge_list(messy_edges)
     
     # 1. Did it correctly compress back down to exactly 34 internal nodes?
     assert G.n == 34
@@ -99,7 +99,7 @@ def test_edge_list_self_loops():
     # Node 2 has a self-loop (2, 2)
     raw_edges = [(0, 1), (1, 2), (2, 2)]
     
-    G = pvt.from_edge_list(raw_edges)
+    G = pvt.graph.from_edge_list(raw_edges)
     
     assert G.n == 3
     assert G.m == 2  # The self-loop should be ignored!

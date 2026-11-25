@@ -51,7 +51,7 @@ def karate_graph():
 def test_edge_symmetry(complete_graph, backend):
     """Proves that a mathematically perfect dense graph returns identical arrays for all edges."""
     edges, expected_e_counts, expected_v_counts = complete_graph
-    G = pvt.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(edges)
 
     P = pvt.pivoter(G, resolution="e", backend=backend)
     
