@@ -43,12 +43,12 @@ GRAPHS = {
     "com-orkut": ("com-orkut.ungraph.txt.gz", 3_072_441, 117_185_083, 627_584_181),
     "com-lj": ("com-lj.ungraph.txt.gz", 3_997_962, 34_681_189, 177_820_130),
     
-    # "com-friendster": (
-    #     "com-friendster.ungraph.txt.gz",
-    #     65_608_366,
-    #     1_806_067_135,
-    #     4_173_724_142,
-    # ),
+    "com-friendster": (
+        "com-friendster.ungraph.txt.gz",
+        65_608_366,
+        1_806_067_135,
+        4_173_724_142,
+    ),
 }
 
 DEFAULT_PROCS = (1, 2, 4)
