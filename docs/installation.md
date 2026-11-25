@@ -12,7 +12,17 @@ Optional:
 
 ## Install from PyPI
 
-When [releases](https://github.com/7e6i/pivoterpy/releases) are published, wheels are built for Linux, Windows, and macOS:
+When [releases](https://github.com/7e6i/pivoterpy/releases) are published, prebuilt wheels are uploaded to PyPI. Because the extension is built for the CPython stable ABI (`abi3-py38`), one wheel per platform covers Python 3.8 and newer; there is no per-version build.
+
+| Platform | Wheel |
+|---|---|
+| Linux x86_64 | `manylinux_2_17_x86_64` (glibc 2.17+) |
+| Linux aarch64 | `manylinux_2_17_aarch64` (glibc 2.17+) |
+| Linux x86_64, musl libc | `musllinux_1_2_x86_64` (Alpine and similar) |
+| macOS Intel + Apple Silicon | `macosx_11_0_universal2`, macOS 11+ |
+| Windows x64 | `win_amd64` |
+
+A source distribution is published alongside the wheels. On platforms without a matching wheel, `pip` builds from that sdist, which requires a Rust toolchain and a C linker. That includes Linux aarch64 with musl, Windows on ARM, 32-bit platforms, FreeBSD, and free-threaded CPython (`3.13t`/`3.14t`); `abi3` wheels are not compatible with free-threaded builds.
 
 ```bash
 pip install pivoterpy

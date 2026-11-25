@@ -1,5 +1,6 @@
 # .github/workflows/publish.yml
-# Wheels use default Cargo features (no `cuda`); see `build.rs`.
+# Builds wheels for all supported platforms via wheels.yml, install-tests them,
+# then publishes to PyPI. Wheels use default Cargo features (no `cuda`).
 
 name: Publish to PyPI
 
@@ -7,73 +8,26 @@ on:
   release:
     types: [published]
 
-
 jobs:
-  # 1. PURE CPU BUILD FOR LINUX & SOURCE CODE
-  linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@v2 
-      - uses: PyO3/maturin-action@v1
-        with:
-          manylinux: auto
-          command: build
-          args: --release --out dist --sdist 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-linux-sdist
-          path: dist
+  build:
+    uses: ./.github/workflows/wheels.yml
+    permissions:
+      contents: read
 
-  # 2. BUILD FOR WINDOWS
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.8' 
-          architecture: x64
-      - uses: Swatinem/rust-cache@v2 
-      - uses: PyO3/maturin-action@v1
-        with:
-          command: build
-          target: x64
-          args: --release --out dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-windows
-          path: dist
-
-  # 3. BUILD FOR MAC (Intel & Apple Silicon)
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@v2 
-      - uses: PyO3/maturin-action@v1
-        with:
-          command: build
-          target: universal2-apple-darwin
-          args: --release --out dist 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-macos
-          path: dist
-
-  # 4. PUBLISH TO PYPI
   pypi-publish:
     name: Publish to PyPI
+    needs: build
     runs-on: ubuntu-latest
-    needs: [linux, windows, macos]
     environment: pypi
     permissions:
       id-token: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: wheels-*
+          pattern: '*'
           merge-multiple: true
           path: dist
+      - name: List distributions
+        run: ls -l dist
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

@@ -11,6 +11,7 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 - **Rust adjacency:** survivors are relabeled in degeneracy-rank order and stored in a single CSR; a vertex's forward (higher-rank) neighborhood is the suffix of its sorted row, so the second adjacency copy is gone. Roots are visited in rank order so the expensive low-rank roots start first.
 - **Rust engine:** the three resolutions now share one driver and one SCT traversal (`src/cpu/engine.rs`); `count_global` / `count_vertex` / `count_edge` only supply their leaf attribution and output mapping. Global still runs without history vectors, so its hot path is unchanged. `setup_graph` also reports a phase breakdown.
 - **Docs:** the documentation is now plain Markdown under `docs/`, read directly on GitHub. Removed `zensical.toml`, the Pages deploy workflow, the MathJax asset and the `zensical` dev dependency.
+- **Wheels:** added Linux aarch64 (manylinux_2_17) and x86_64 musllinux builds, pinned the macOS universal2 deployment target to 11.0, and moved the build into a reusable workflow that install-tests every wheel on Linux, macOS and Windows before publishing.
 
 ### Added
 

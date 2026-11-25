@@ -1,0 +1,147 @@
+# Reusable wheel + sdist build, with install tests.
+#
+# Called by publish.yml (on release) and test-build.yml (manual).
+# Wheels use default Cargo features (no `cuda`); see `build.rs`.
+#
+# Coverage:
+#   Linux   x86_64 + aarch64 glibc (manylinux_2_17 -> glibc 2.17+)
+#           x86_64 musl (musllinux_1_2 -> Alpine et al.)
+#   macOS   universal2 (x86_64 + arm64), deployment target 11.0
+#   Windows x64 (win_amd64)
+#   plus a source distribution
+#
+# Deliberately not built: aarch64-musl (needs `--zig` cross linking),
+# win_arm64 (needs the ARM64 MSVC toolchain), 32-bit targets, and
+# free-threaded CPython (abi3 is incompatible with `cp313t`).
+#
+# abi3-py38 means one wheel per platform covers CPython 3.8+, so the matrix
+# only varies by OS/arch/libc, not by Python version.
+
+name: Build wheels
+
+on:
+  workflow_call:
+
+jobs:
+  linux:
+    name: linux ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # manylinux2014 == manylinux_2_17: keeps the glibc floor at 2.17.
+          - target: x86_64-unknown-linux-gnu
+            manylinux: manylinux2014
+          - target: aarch64-unknown-linux-gnu
+            manylinux: manylinux2014
+          - target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: PyO3/maturin-action@v1
+        with:
+          manylinux: ${{ matrix.manylinux }}
+          command: build
+          target: ${{ matrix.target }}
+          args: --release --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  windows:
+    name: windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.8'
+          architecture: x64
+      - uses: Swatinem/rust-cache@v2
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: x64
+          args: --release --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-windows
+          path: dist/*.whl
+          if-no-files-found: error
+
+  macos:
+    name: macos universal2
+    runs-on: macos-latest
+    env:
+      # arm64 requires >= 11.0; setting it explicitly avoids inheriting the
+      # runner's macOS version and silently raising the minimum.
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: universal2-apple-darwin
+          args: --release --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-macos
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  # Install the wheel on each native platform and run the suite, so a bad
+  # tag, missing extension or packaging mistake fails before PyPI accepts it.
+  smoke:
+    name: install test (${{ matrix.os }})
+    needs: [linux, windows, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          # Wheels only; the sdist is published but not installed here.
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+      - name: Show wheel names
+        run: ls dist
+      - name: Install the compatible wheel
+        run: python -m pip install --no-index --find-links dist pivoterpy
+      - name: Verify both backends
+        run: >
+          python -c "import pivoterpy as pvt; G = pvt.from_edge_list([(0,1),(1,2),(2,0)]);
+          r = pvt.pivoter(G).global_counts; p = pvt.pivoter(G, backend='python').global_counts;
+          assert r[:4] == [1,3,3,1], r; assert p == r, (p, r); print('ok', r)"
+      - name: Run the test suite
+        run: |
+          python -m pip install pytest networkx
+          python -m pytest -q

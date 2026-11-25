@@ -1,62 +1,15 @@
 # .github/workflows/test-build.yml
-# Default `maturin build` does not enable the `cuda` Cargo feature, so no nvcc/CUDA is required
-# on the runner (see `build.rs` and `Cargo.toml` `[features]`).
+# Manual dry run of the release build: same wheels, same install tests, no
+# upload. Default `maturin build` does not enable the `cuda` Cargo feature, so
+# no nvcc/CUDA is required on the runners (see `build.rs` and `Cargo.toml`).
 
 name: Test Build (No Publish)
 
 on:
   workflow_dispatch:
 
-
 jobs:
-  # 1.  BUILD FOR LINUX & SOURCE CODE
-  linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@v2 
-      - uses: PyO3/maturin-action@v1
-        with:
-          manylinux: auto
-          command: build
-          args: --release --out dist --sdist 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-linux-sdist
-          path: dist
-
-  # 2. BUILD FOR WINDOWS
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.8' 
-          architecture: x64
-      - uses: Swatinem/rust-cache@v2 
-      - uses: PyO3/maturin-action@v1
-        with:
-          command: build
-          target: x64
-          args: --release --out dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-windows
-          path: dist
-
-  # 3. BUILD FOR MAC (Intel & Apple Silicon)
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@v2 
-      - uses: PyO3/maturin-action@v1
-        with:
-          command: build
-          target: universal2-apple-darwin
-          args: --release --out dist 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-macos
-          path: dist
+  build:
+    uses: ./.github/workflows/wheels.yml
+    permissions:
+      contents: read
