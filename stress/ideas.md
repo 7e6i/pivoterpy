@@ -39,6 +39,8 @@ clique sizes) still takes a very long time, which motivates the GPU idea (sectio
   (`src/cpu/engine.rs`); each only supplies leaf attribution and output mapping.
 - `PIVOTERPY_VERBOSE=1|2` prints stage timings and weighted search progress to
   stderr (Rust only), including setup phase timings from `setup_graph`.
+- The docs are plain Markdown in `docs/`; the Zensical site, Pages workflow,
+  theme config and `zensical` dev dependency are gone.
 
 Remaining known gaps from that work:
 
@@ -269,66 +271,6 @@ The three ID mappings are fine and none forces `BigUint`:
 
 ---
 
-## 3. Remove the docs website; keep plain Markdown in `docs/`
-
-The documentation currently depends on a static-site generator, GitHub Pages, and
-a separate build workflow:
-
-- `zensical.toml` (~100 lines): Material theme, palettes, MathJax extra JS,
-  search plugin, nav, and a long list of Markdown extensions (emoji, superfences,
-  mermaid, tabbed, arithmatex, …).
-- `.github/workflows/docs.yml`: manual `workflow_dispatch` job that installs
-  Zensical, builds `site/`, uploads a Pages artifact and deploys it.
-- `zensical>=0.0.34` in `[project.optional-dependencies].dev`.
-- `site/` in `.gitignore`.
-- `[project.urls] Documentation = "https://7e6i.github.io/pivoterpy/"` and several
-  README links to that host.
-- Content: `docs/index.md`, `installation.md`, `usage.md`, `backends.md`,
-  `algorithm.md`, `changelog.md`, `api/solver.md`, `api/graph.md`, plus
-  `docs/javascripts/mathjax.js`.
-
-The prose is the valuable part; the site is plumbing that must be kept in sync,
-adds a dependency to the dev extra, and only deploys manually anyway.
-
-### Proposal
-
-Keep `docs/` as ordinary Markdown and read it on GitHub:
-
-- Delete `zensical.toml`, `.github/workflows/docs.yml`,
-  `docs/javascripts/mathjax.js`, and the `zensical` dev dependency; drop `site/`
-  from `.gitignore`.
-- Add a short `docs/README.md` (or a top-of-folder table of contents) that links
-  the pages, since GitHub has no rendered nav.
-- Point `[project.urls].Documentation` at the repo's `docs/` directory (or remove
-  it) and change README links from
-  `https://7e6i.github.io/pivoterpy/installation/` to relative `docs/installation.md`.
-  PyPI renders `project.urls` as a link, so a GitHub URL is fine.
-- Check every intra-doc link: they are already relative (`solver.md`, `graph.md`,
-  `usage.md`, …), which works on GitHub as long as paths are correct relative to
-  the containing file; verify `docs/api/*.md` → `../usage.md` style links.
-- Math: GitHub does not render `$...$` or `$$...$$`. The formulas live mainly in
-  `algorithm.md` (and some in `backends.md`/`usage.md`). Either accept literal
-  LaTeX, or convert the handful of essential display formulas to fenced text or
-  plain notation. Simpler than keeping a renderer just for that page.
-- Optional: keep Mermaid/emoji syntax only where GitHub natively renders it
-  (fenced ` ```mermaid ` blocks and `:emoji:` shortcodes work on GitHub), and drop
-  the extensions that do not.
-
-### Trade-offs
-
-- Lost: site search, themes, per-page nav, rendered math, custom permalinks.
-- Gained: no generator version to track, no `zensical.toml` to maintain, no Pages
-  settings/workflow, no `site/` build artifacts, docs always match the repo, and
-  one less dev dependency for contributors.
-- If a site is wanted later, GitHub Pages can render the same `docs/` folder with
-  a built-in Jekyll theme and zero local build (add `.nojekyll` only if needed);
-  no content rewrite required.
-
-Verification: `grep -rn "7e6i.github.io\|zensical\|site/"` across the repo, make
-sure the README/PyPI links resolve, and click through `docs/` on GitHub.
-
----
-
 ## Suggested order
 
 1. **Root batching for the tail + degeneracy-rank relabeling.** Cuts both time
@@ -339,5 +281,3 @@ sure the README/PyPI links resolve, and click through `docs/` on GitHub.
    the `PIVOTERPY_VERBOSE` path, then decide whether kernel B is worth it.
 4. Width-adaptive `u64`/`BigUint` if profiling shows big-int cost is real
    (profile first; do not assume).
-5. **Drop the docs website (section 3).** Independent of everything above and
-   can happen at any time; it is pure maintenance removal.

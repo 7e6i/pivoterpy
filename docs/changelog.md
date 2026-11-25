@@ -9,6 +9,7 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 ### Changed
 
 - **Rust engine:** the three resolutions now share one driver and one SCT traversal (`src/cpu/engine.rs`); `count_global` / `count_vertex` / `count_edge` only supply their leaf attribution and output mapping. Global still runs without history vectors, so its hot path is unchanged. `setup_graph` also reports a phase breakdown.
+- **Docs:** the documentation is now plain Markdown under `docs/`, read directly on GitHub. Removed `zensical.toml`, the Pages deploy workflow, the MathJax asset and the `zensical` dev dependency.
 
 ### Added
 
@@ -61,4 +62,4 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 
 ## Earlier history
 
-For older development notes not yet folded into this changelog, see [`changes.md` in the repository](https://github.com/7e6i/pivoterpy/blob/main/changes.md).
+For older development notes not yet folded into this changelog, see the commit history in the repository.

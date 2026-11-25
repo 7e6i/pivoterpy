@@ -34,7 +34,7 @@ classifiers = [
 
 [project.urls]
 Repository = "https://github.com/7e6i/pivoterpy"
-Documentation = "https://7e6i.github.io/pivoterpy/"
+Documentation = "https://github.com/7e6i/pivoterpy/tree/main/docs"
 
 
 [project.optional-dependencies]
@@ -43,8 +43,7 @@ dev = [
     "maturin>=1.0,<2.0",
     "networkx>=3.0",
     "numpy>=2.0",
-    "patchelf>=0.17.2.4",
-    "zensical>=0.0.34"
+    "patchelf>=0.17.2.4"
 ]
 
 

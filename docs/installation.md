@@ -51,7 +51,7 @@ The Rust backend is the default when the extension is available (`backend="rust"
 
 ## Development dependencies
 
-For tests, docs site ([Zensical](https://zensical.org/)), and local packaging:
+For tests and local packaging:
 
 ```bash
 pip install -e ".[dev]"
