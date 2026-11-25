@@ -94,7 +94,7 @@ PIVOTERPY_VERBOSE=1 python my_run.py   # one line per stage
 PIVOTERPY_VERBOSE=2 python my_run.py   # stages plus search progress every ~2s
 ```
 
-Only the **Rust** backend implements this; the pure-Python backend is unaffected and prints nothing. Output goes to **stderr**, so it will not interfere with program output or with result parsing. Level 1 prints the graph size, the setup phase breakdown (CSR, degeneracy, pruning, compaction, `v'`, `max_p`, degeneracy), the search time and the reduce time. Level 2 additionally prints a progress line with the percentage of estimated work completed, roots done, elapsed time, roots per second and a heuristic ETA.
+Only the **Rust** backend implements this; the pure-Python backend is unaffected and prints nothing. Output goes to **stderr**, so it will not interfere with program output or with result parsing. Level 1 prints the graph size, the setup phase breakdown (CSR, degeneracy, pruning, final CSR build, `v'`, `max_p`, degeneracy), the search time and the reduce time. Level 2 additionally prints a progress line with the percentage of estimated work completed, roots done, elapsed time, roots per second and a heuristic ETA.
 
 Roots are processed largest-first and their cost grows superlinearly with the neighborhood size, so the percentage and ETA are weighted estimates rather than exact counts.
 

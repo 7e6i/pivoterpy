@@ -41,6 +41,9 @@ clique sizes) still takes a very long time, which motivates the GPU idea (sectio
   stderr (Rust only), including setup phase timings from `setup_graph`.
 - The docs are plain Markdown in `docs/`; the Zensical site, Pages workflow,
   theme config and `zensical` dev dependency are gone.
+- `setup_graph` relabels survivors in degeneracy-rank order and keeps a single
+  CSR: the forward neighborhood is the suffix of each sorted row, so the second
+  adjacency copy is gone (as-skitter peak 500 MB → 419 MB).
 
 Remaining known gaps from that work:
 
@@ -183,22 +186,8 @@ combined with a GPU later (the GPU bitmask layout is identical).
 
 ## 2. Remaining CPU and memory work
 
-Ordered by expected impact given the current 2.76 GB peak on orkut.
-
-### P1 — Remove the second adjacency copy with degeneracy-rank relabeling
-
-`setup_graph` currently returns two flat CSRs: full neighborhoods and forward
-(degeneracy) neighborhoods, both resident for the search (~0.9 GB + ~0.4 GB at
-orkut). If survivors are relabeled in **degeneracy-rank order** and each CSR row
-is sorted ascending, then:
-
-- full neighborhood = the whole row;
-- forward neighborhood = the suffix where `neighbor_id > v` (a
-  `partition_point` on a sorted row).
-
-This removes one adjacency copy and the separate sort pass, keeps all pruning,
-and keeps `valid_roots` for output mapping. It also shrinks the per-root `cands`
-slice plumbing.
+Ordered by expected impact, using the orkut peak as the reference (2.76 GB before
+the single-CSR change).
 
 ### P1 — Root batching with a memory budget
 
@@ -273,8 +262,8 @@ The three ID mappings are fine and none forces `BigUint`:
 
 ## Suggested order
 
-1. **Root batching for the tail + degeneracy-rank relabeling.** Cuts both time
-   overhead and the remaining adjacency memory.
+1. **Root batching for the tail.** Cuts per-root allocation and scheduling
+   overhead now that only one adjacency copy exists.
 2. **Fix `_cleanup`/`_remapping` and add a compact `edge` output.** Only if
    local resolutions matter at SNAP scale.
 3. **GPU prototype for `k=3` tail roots**, using a per-root cost histogram from

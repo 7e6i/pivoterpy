@@ -142,11 +142,11 @@ pub fn truncate_and_nonzero(counts: &mut Vec<BigUint>) -> bool {
 }
 
 /// A node in the forward (degeneracy) neighborhood mapped to a local bitset index.
-fn build_local_nbhds(cands: &[usize], full: &Csr) -> Vec<FixedBitSet> {
+fn build_local_nbhds(cands: &[u32], full: &Csr) -> Vec<FixedBitSet> {
     let mut local = vec![FixedBitSet::with_capacity(cands.len()); cands.len()];
     for (local_u, &global_u) in cands.iter().enumerate() {
-        for &global_w in full.neighbors(global_u) {
-            if let Ok(local_w) = cands.binary_search(&(global_w as usize)) {
+        for &global_w in full.neighbors(global_u as usize) {
+            if let Ok(local_w) = cands.binary_search(&global_w) {
                 local[local_u].insert(local_w);
             }
         }
@@ -177,21 +177,23 @@ pub fn run<R: Resolution>(
     }
 
     let t_setup = Instant::now();
-    let (full_nbhds, degen_nbhds, valid_roots, effective_max_k, stats) =
-        setup_graph(raw, n, min_k, max_k)?;
+    let (nbhds, valid_roots, effective_max_k, stats) = setup_graph(raw, n, min_k, max_k)?;
     let setup_s = t_setup.elapsed().as_secs_f64();
-
-    let max_p = (0..degen_nbhds.len())
-        .map(|v| degen_nbhds.neighbors(v).len())
-        .max()
-        .unwrap_or(0);
     let v_prime = valid_roots.len();
+
+    // Survivors are numbered in degeneracy-rank order, so the forward
+    // neighborhood of `v` is the suffix of its sorted row with ids above `v`.
+    let fwd_start: Vec<usize> = (0..v_prime)
+        .map(|v| nbhds.neighbors(v).partition_point(|&u| (u as usize) <= v))
+        .collect();
+    let forward_len = |v: usize| nbhds.neighbors(v).len() - fwd_start[v];
+    let max_p = (0..v_prime).map(forward_len).max().unwrap_or(0);
 
     if verbose >= 1 {
         eprintln!(
-            "[pivoter] setup {:.1}s: csr {:.1}s degen {:.1}s prune {:.1}s compact {:.1}s \
+            "[pivoter] setup {:.1}s: csr {:.1}s degen {:.1}s prune {:.1}s build {:.1}s \
              | v'={v_prime} max_p={max_p} degeneracy={} effective_max_k={effective_max_k}",
-            setup_s, stats.csr_s, stats.degen_s, stats.prune_s, stats.compact_s, stats.degeneracy
+            setup_s, stats.csr_s, stats.degen_s, stats.prune_s, stats.build_s, stats.degeneracy
         );
     }
 
@@ -200,7 +202,7 @@ pub fn run<R: Resolution>(
     let mut weights = vec![0u64; v_prime];
     let mut total_work: u64 = 0;
     for (v, weight) in weights.iter_mut().enumerate() {
-        let c = degen_nbhds.neighbors(v).len() as u64;
+        let c = forward_len(v) as u64;
         let w = c.saturating_mul(c).max(1);
         *weight = w;
         total_work = total_work.saturating_add(w);
@@ -222,19 +224,21 @@ pub fn run<R: Resolution>(
         let acc = pool.install(|| {
             let ncr = precompute_ncr(max_p, effective_max_k);
 
+            // Roots are numbered in degeneracy-rank order: low ids have the
+            // largest forward neighborhoods, so ascending order starts the
+            // expensive roots first and lets Rayon steal the rest.
             (0..v_prime)
                 .into_par_iter()
-                .rev()
                 .map(|new_v| {
                     let mut acc = R::empty_acc(effective_max_k);
                     if cancel_worker.load(Ordering::Relaxed) {
                         return acc;
                     }
 
-                    let cands_buf = degen_nbhds.neighbors(new_v);
-                    let cands: Vec<usize> = cands_buf.iter().map(|&x| x as usize).collect();
+                    let row = nbhds.neighbors(new_v);
+                    let cands = &row[fwd_start[new_v]..];
                     if 1 + cands.len() >= min_k {
-                        let local_nbhds = build_local_nbhds(&cands, &full_nbhds);
+                        let local_nbhds = build_local_nbhds(cands, &nbhds);
                         let mut label = FixedBitSet::with_capacity(cands.len());
                         label.insert_range(..);
 
@@ -376,7 +380,7 @@ fn fmt_secs(secs: f64) -> String {
 fn branch<R: Resolution>(
     resolution: &R,
     root: SctNode,
-    cands: &[usize],
+    cands: &[u32],
     local_nbhds: &[FixedBitSet],
     min_k: usize,
     max_k: usize,
@@ -445,7 +449,7 @@ fn branch<R: Resolution>(
 
         let pivot_history = history.as_ref().map(|hist| {
             let mut pv = hist.pv.clone();
-            pv.push(cands[pivot]);
+            pv.push(cands[pivot] as usize);
             History {
                 pv,
                 hv: hist.hv.clone(),
@@ -472,7 +476,7 @@ fn branch<R: Resolution>(
 
                 let hold_history = history.as_ref().map(|hist| {
                     let mut hv = hist.hv.clone();
-                    hv.push(cands[w]);
+                    hv.push(cands[w] as usize);
                     History {
                         pv: hist.pv.clone(),
                         hv,

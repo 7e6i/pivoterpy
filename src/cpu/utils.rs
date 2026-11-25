@@ -12,7 +12,7 @@ pub struct SetupStats {
     pub csr_s: f64,
     pub degen_s: f64,
     pub prune_s: f64,
-    pub compact_s: f64,
+    pub build_s: f64,
     pub degeneracy: usize,
 }
 
@@ -67,11 +67,6 @@ impl Csr {
     pub fn neighbors(&self, v: usize) -> &[u32] {
         &self.nbrs[self.offsets[v]..self.offsets[v + 1]]
     }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.offsets.len() - 1
-    }
 }
 
 /// Prepares the graph for processing from a flat native-endian `u32` edge buffer.
@@ -79,8 +74,8 @@ impl Csr {
 /// The buffer contains interleaved ``(u, v)`` pairs. This function builds a CSR
 /// adjacency structure, computes the Batagelj-Zaversnik degeneracy ordering,
 /// prunes vertices that cannot participate in a clique of size `min_k`, and
-/// maps the survivors to a contiguous ID space containing only forward
-/// (degeneracy) neighborhoods.
+/// relabels the survivors in degeneracy-rank order so a vertex's forward
+/// neighborhood is a suffix of its sorted CSR row.
 ///
 /// # Arguments
 /// * `raw` - Flat native-endian `u32` pairs, ``[u0, v0, u1, v1, ...]``.
@@ -89,15 +84,15 @@ impl Csr {
 /// * `max_k` - The maximum clique size to compute.
 ///
 /// # Returns
-/// A tuple containing compressed full neighborhoods, compressed degeneracy
-/// (forward) neighborhoods, a mapping from new IDs back to original valid
+/// A tuple containing one CSR over the valid roots (whose forward neighborhoods
+/// are the suffix of each sorted row), the mapping from new IDs back to original
 /// roots, the effective `max_k`, and the phase timings.
 pub fn setup_graph(
     raw: &[u8],
     n: usize,
     min_k: usize,
     max_k: usize,
-) -> PyResult<(Csr, Csr, Vec<usize>, usize, SetupStats)> {
+) -> PyResult<(Csr, Vec<usize>, usize, SetupStats)> {
     if n > u32::MAX as usize {
         return Err(PyValueError::new_err(
             "graph has too many vertices for the uint32 backend",
@@ -235,88 +230,78 @@ pub fn setup_graph(
     let effective_max_k = std::cmp::min(max_k, degeneracy + 1);
     let core_threshold = if min_k > 0 { min_k - 1 } else { 0 };
 
-    let mut valid_roots = Vec::new();           
-    let mut old_to_new = vec![INVALID; n];   
-
-    for v in 0..n {
-        if core_numbers[v] >= core_threshold {
-            let new_id = valid_roots.len();
-            old_to_new[v] = new_id as u32;
-            valid_roots.push(v); 
-        }
-    }
+    // Survivors are relabeled in degeneracy-rank order. With that numbering a
+    // vertex's forward (higher-rank) neighbors are exactly the larger ids in
+    // its sorted row, so one CSR serves as both the full and the forward
+    // neighborhood and no second adjacency copy is needed.
+    let mut valid_roots: Vec<usize> = (0..n)
+        .filter(|&v| core_numbers[v] >= core_threshold)
+        .collect();
+    valid_roots.sort_unstable_by_key(|&v| degen_ranks[v]);
 
     let v_prime = valid_roots.len();
+    let mut old_to_new = vec![INVALID; n];
+    for (new_id, &old_v) in valid_roots.iter().enumerate() {
+        old_to_new[old_v] = new_id as u32;
+    }
+
     stats.prune_s = phase.elapsed().as_secs_f64();
     let phase = Instant::now();
 
-    // Two passes over the valid vertices build both compressed adjacencies
-    // directly into flat CSR buffers: first count, then fill. This avoids
-    // `Vec<Vec<u32>>` (one allocation per vertex plus up to 2x slack).
+    // The original CSR is only needed for the degeneracy ordering. Free it
+    // before rebuilding the final one so the two never coexist at peak.
+    drop(nbrs);
+    drop(offsets);
+    drop(degrees);
+    drop(pos);
+    drop(vert);
+    drop(bin);
 
-    let mut full_offsets = vec![0usize; v_prime + 1];
-    let mut degen_offsets = vec![0usize; v_prime + 1];
-    for new_v in 0..v_prime {
-        let old_v = valid_roots[new_v];
-        let v_rank = degen_ranks[old_v];
-        let (mut full_cnt, mut degen_cnt) = (0usize, 0usize);
-        for idx in offsets[old_v]..offsets[old_v + 1] {
-            let old_u = nbrs[idx] as usize;
-            if old_to_new[old_u] != INVALID {
-                full_cnt += 1;
-                if degen_ranks[old_u] > v_rank {
-                    degen_cnt += 1;
-                }
-            }
+    // Two passes over the edge buffer build the final CSR: count, then fill.
+    let mut new_offsets = vec![0usize; v_prime + 1];
+    for i in 0..m {
+        let (u, v) = read_edge(raw, i);
+        let (u, v) = (u as usize, v as usize);
+        if u == v {
+            continue;
         }
-        full_offsets[new_v + 1] = full_offsets[new_v] + full_cnt;
-        degen_offsets[new_v + 1] = degen_offsets[new_v] + degen_cnt;
-    }
-
-    let mut degen_nbrs = vec![0u32; degen_offsets[v_prime]];
-    let mut degen_cursor = degen_offsets.clone();
-
-    for new_v in 0..v_prime {
-        let old_v = valid_roots[new_v];
-        let v_rank = degen_ranks[old_v];
-        for idx in offsets[old_v]..offsets[old_v + 1] {
-            let old_u = nbrs[idx] as usize;
-            let new_u = old_to_new[old_u];
-            if new_u != INVALID && degen_ranks[old_u] > v_rank {
-                degen_nbrs[degen_cursor[new_v]] = new_u;
-                degen_cursor[new_v] += 1;
-            }
+        let new_u = old_to_new[u];
+        let new_v = old_to_new[v];
+        if new_u != INVALID && new_v != INVALID {
+            new_offsets[new_u as usize + 1] += 1;
+            new_offsets[new_v as usize + 1] += 1;
         }
     }
-    for new_v in 0..v_prime {
-        degen_nbrs[degen_offsets[new_v]..degen_offsets[new_v + 1]].sort_unstable();
+    for v in 0..v_prime {
+        new_offsets[v + 1] += new_offsets[v];
     }
 
-    // Compact the full neighborhoods in place inside `nbrs`. Writing position
-    // `w` never overtakes the read position, so this needs no second buffer.
-    let mut w = 0usize;
-    for new_v in 0..v_prime {
-        let old_v = valid_roots[new_v];
-        let (start, end) = (offsets[old_v], offsets[old_v + 1]);
-        let row_start = w;
-        for idx in start..end {
-            let new_u = old_to_new[nbrs[idx] as usize];
-            if new_u != INVALID {
-                nbrs[w] = new_u;
-                w += 1;
-            }
+    let mut new_nbrs = vec![0u32; new_offsets[v_prime]];
+    let mut cursor = new_offsets.clone();
+    for i in 0..m {
+        let (u, v) = read_edge(raw, i);
+        let (u, v) = (u as usize, v as usize);
+        if u == v {
+            continue;
         }
-        nbrs[row_start..w].sort_unstable();
-        full_offsets[new_v] = row_start;
+        let new_u = old_to_new[u];
+        let new_v = old_to_new[v];
+        if new_u != INVALID && new_v != INVALID {
+            new_nbrs[cursor[new_u as usize]] = new_v;
+            cursor[new_u as usize] += 1;
+            new_nbrs[cursor[new_v as usize]] = new_u;
+            cursor[new_v as usize] += 1;
+        }
     }
-    full_offsets[v_prime] = w;
-    nbrs.truncate(w);
 
-    // `offsets` and `degrees` are dropped here, before the search.
-    stats.compact_s = phase.elapsed().as_secs_f64();
+    // Ascending new-id order puts the forward neighborhood at the row's end.
+    for v in 0..v_prime {
+        new_nbrs[new_offsets[v]..new_offsets[v + 1]].sort_unstable();
+    }
+
+    stats.build_s = phase.elapsed().as_secs_f64();
     Ok((
-        Csr { offsets: full_offsets, nbrs },
-        Csr { offsets: degen_offsets, nbrs: degen_nbrs },
+        Csr { offsets: new_offsets, nbrs: new_nbrs },
         valid_roots,
         effective_max_k,
         stats,
