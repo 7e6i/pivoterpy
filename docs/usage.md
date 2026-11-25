@@ -9,10 +9,14 @@ This page covers graph construction, running the solver, tuning parameters, and 
 ```python
 import pivoterpy as pvt
 
+G = pvt.from_file("edges.txt")    # bulk fast path; streams, .gz supported
+G = pvt.from_buffer(raw, n)       # already-normalized uint32 pairs (zero-copy bytes)
 G = pvt.from_adj_matrix(matrix)   # square; upper triangle only, edge if entry > 0
-G = pvt.from_edge_list(edges)     # list of (u,v); labels relabeled to 0..n-1
-G = pvt.from_networkx(nx_graph)   # best when nodes are 0..n-1; see API for other cases
+G = pvt.from_edge_list(edges)     # convenience; labels relabeled to 0..n-1
+G = pvt.from_networkx(nx_graph)   # preserves NetworkX node labels
 ```
+
+Constructors are module-level functions, re-exported at package level; `pivoterpy.graph` remains available for imports and typing. `degrees` is lazy and computed on first access, so global-count runs never build it.
 
 Details: [`Graph` API](api/graph.md).
 

@@ -1,3 +1,18 @@
+"""The Graph container and its constructors.
+
+The class is intentionally small: it owns the canonical edge buffer, the vertex
+count and the label mapping, and nothing else. Degrees are computed on first
+access (by the selected backend) rather than eagerly, and edges are exposed
+through a lazy view so a large graph never materializes Python tuples.
+
+Constructors are module-level functions and are re-exported at package level::
+
+    import pivoterpy as pvt
+    G = pvt.from_file("edges.txt")          # bulk fast path
+    G = pvt.from_edge_list([(0, 1), (1, 2)])  # convenience
+    G = pvt.from_buffer(raw, n)             # already-normalized buffer
+"""
+
 from array import array as _array
 from collections.abc import Sequence
 from gzip import open as _gzip_open
@@ -68,40 +83,133 @@ def _pack_edges(buf: _array, keys) -> None:
         append(key & _U32_MAX)
 
 
+class _Builder:
+    """Accumulate edges, compressing labels and optionally deduplicating.
+
+    Two label modes:
+
+    * ``dense=False``: arbitrary hashable labels are mapped to ``0..n-1`` as
+      they are encountered.
+    * ``dense=True``: labels are assumed to already be the internal ids. If
+      ``n`` is supplied, endpoints are bounds-checked; otherwise ``n`` becomes
+      ``max_label + 1``.
+    """
+
+    __slots__ = (
+        "_buf",
+        "_keys",
+        "_dense",
+        "_n",
+        "_max_label",
+        "_old_to_new",
+        "_new_to_old",
+    )
+
+    def __init__(self, *, deduplicate: bool = False, dense: bool = False, n=None):
+        self._buf = _new_edge_buffer()
+        self._keys = _array("Q") if deduplicate else None
+        self._dense = dense
+        self._n = n
+        self._max_label = -1
+        self._old_to_new = None if dense else {}
+        self._new_to_old = None if dense else []
+
+    def add(self, u, v) -> None:
+        if u == v:
+            return
+
+        if self._dense:
+            if self._n is not None and (u >= self._n or v >= self._n):
+                raise ValueError("edge endpoint is outside the node range")
+            if u > self._max_label:
+                self._max_label = u
+            if v > self._max_label:
+                self._max_label = v
+            internal_u, internal_v = u, v
+        else:
+            internal_u = self._label(u)
+            internal_v = self._label(v)
+
+        if internal_u > internal_v:
+            internal_u, internal_v = internal_v, internal_u
+
+        if self._keys is not None:
+            self._keys.append((internal_u << 32) | internal_v)
+        else:
+            self._buf.append(internal_u)
+            self._buf.append(internal_v)
+
+    def _label(self, label) -> int:
+        mapping = self._old_to_new
+        new_id = mapping.get(label)
+        if new_id is None:
+            new_id = len(self._new_to_old)
+            if new_id >= _U32_MAX:
+                raise OverflowError(
+                    "graph has too many vertices for a uint32 edge buffer"
+                )
+            mapping[label] = new_id
+            self._new_to_old.append(label)
+        return new_id
+
+    def finish(self):
+        """Return ``(raw_bytes, n, nodes)``; ``nodes`` is None for dense mode."""
+        if self._keys is not None:
+            _pack_edges(self._buf, _unique_keys(self._keys))
+
+        if self._dense:
+            n = self._n if self._n is not None else self._max_label + 1
+            nodes = None
+        else:
+            n = len(self._new_to_old)
+            nodes = self._new_to_old
+
+        return self._buf.tobytes(), n, nodes
+
+
 class Graph:
+    """An undirected simple graph with contiguous internal vertex ids.
+
+    Attributes:
+        edges: lazy ``Sequence`` of ``(u, v)`` pairs with ``u < v``.
+        n: number of vertices.
+        m: number of edges.
+        degrees: degree per internal id. Computed on first access through the
+            selected backend and returned as a compact ``array('I')``.
+        nodes: ``nodes[i]`` is the original label of internal id ``i``. When the
+            input labels were already ``0..n-1`` this is a ``range`` (no list
+            is built).
     """
-    The Graph class represents the graph data structure and provides several
-    constructors for initializing from common formats. It automatically translates
-    node IDs into an internal contiguous space, calculates node degrees, and
-    tracks total edges and vertices.
 
-    Edges are stored in a flat native-endian ``uint32`` buffer (a ``bytes``
-    object, viewed as ``u32`` pairs) so memory stays at ``8 * m`` bytes instead
-    of a Python object per edge, and the Rust backend can borrow it with no copy.
-    """
+    __slots__ = ("_edges", "_view", "_nodes", "_degrees", "n", "m")
 
-    __slots__ = ("_edges", "_view", "n", "m", "degrees", "nodes", "experimental")
+    def __init__(self, edges, n: int, nodes=None, *, degrees=None, validate: bool = False):
+        """Create a graph from an edge buffer or iterable of internal pairs.
 
-    def __init__(self, edges, n: int, nodes: list[int] = None):
-        """
-        Initializes a Graph object.
+        ``edges`` may be:
 
-        Args:
-            edges: An iterable of ``(u, v)`` pairs with internal contiguous node
-                IDs, or an already-normalized flat ``array('I')``/``bytes`` buffer.
-            n (int): The number of unique nodes in the graph.
-            nodes (list[int], optional): A mapping of internal node IDs (index) back to
-                                         their original IDs (value). If None, it's assumed
-                                         internal IDs are already 0 to n-1. Defaults to None.
+        * ``bytes`` / ``bytearray`` / ``memoryview`` — flat native-endian
+          ``uint32`` pairs, taken as-is (no copy for ``bytes``);
+        * ``array('I')`` — same content, copied once into an immutable buffer;
+        * any iterable of ``(u, v)`` internal pairs — normalized to ``u < v``
+          and bounds-checked.
+
+        ``validate=True`` additionally checks every endpoint in a byte buffer.
         """
         if isinstance(edges, bytes):
             raw = edges
         elif isinstance(edges, _array) and edges.typecode == "I":
             raw = edges.tobytes()
+        elif isinstance(edges, (bytearray, memoryview)):
+            raw = bytes(edges)
+        elif isinstance(edges, _array):
+            raise TypeError("edge buffers must use array('I')")
         else:
             buf = _new_edge_buffer()
             append = buf.append
             for u, v in edges:
+                if not (0 <= u < n and 0 <= v < n):
+                    raise ValueError("edge endpoint is outside the node range")
                 if u > v:
                     u, v = v, u
                 append(u)
@@ -111,23 +219,18 @@ class Graph:
         if len(raw) % 8:
             raise ValueError("edge buffer length is not a multiple of 8 bytes")
 
+        view = memoryview(raw).cast("I")
+        if validate:
+            for i in range(0, len(view), 2):
+                if view[i] >= n or view[i + 1] >= n:
+                    raise ValueError("edge endpoint is outside the node range")
+
         self._edges = raw
-        self._view = memoryview(raw).cast("I")
+        self._view = view
+        self._nodes = nodes
+        self._degrees = degrees
         self.n = n
         self.m = len(raw) // 8
-
-        # If no mapping is provided, assume it's already contiguous 0 to N-1
-        self.nodes = nodes if nodes is not None else list(range(n))
-        self.degrees = [0] * self.n
-        view = self._view
-        for i in range(0, len(view), 2):
-            u, v = view[i], view[i + 1]
-            if u >= n or v >= n:
-                raise ValueError("edge endpoint is outside the node range")
-            self.degrees[u] += 1
-            self.degrees[v] += 1
-
-        self.experimental = None
 
     @property
     def edges(self) -> _EdgeView:
@@ -138,184 +241,160 @@ class Graph:
         """Native-endian flat ``u32`` pairs, borrowed by the Rust backend."""
         return self._edges
 
-    @classmethod
-    def from_adj_matrix(cls, array: Sequence[Sequence[int | float | bool]]) -> 'Graph':
-        """
-        Creates a Graph from the upper triangle of a square adjacency matrix.
-        Edges are inferred from entries greater than 0.
+    @property
+    def nodes(self):
+        """Original label for each internal id (``range(n)`` when identity)."""
+        return self._nodes if self._nodes is not None else range(self.n)
 
-        Args:
-            array (Sequence[Sequence[int | float | bool]]): A square adjacency matrix.
+    @property
+    def degrees(self):
+        """Degree per internal id, computed on first access."""
+        if self._degrees is None:
+            from . import _dispatch
 
-        Returns:
-            Graph: A new Graph instance.
-        """
+            self._degrees = _dispatch.select("degrees")(self)
+        return self._degrees
 
-        try:
-            assert len(array) == len(array[0]), "Adjacency matrix must be square"
-        except IndexError:
-            assert 1==0, "go touch grass"
 
-        n = len(array)
-        buf = _new_edge_buffer()
-        append = buf.append
-        for i in range(n):
-            for j in range(i + 1, n):
-                if array[i][j] > 0:
-                    append(i)
-                    append(j)
+# ---------------------------------------------------------------------------
+# Constructors
+# ---------------------------------------------------------------------------
 
-        return cls(edges=buf, n=n)
 
-    @classmethod
-    def from_edge_list(cls, array: list[tuple[int, int]], deduplicate: bool = True) -> 'Graph':
-        """
-        Creates a Graph from a list of (u, v) edge tuples.
-        Compresses non-contiguous vertex IDs into a contiguous 0 to N-1 internal space,
-        ignoring self-loops and duplicate edges.
+def from_buffer(raw, n: int, nodes=None, *, validate: bool = False) -> Graph:
+    """Build a graph from an already-normalized flat ``uint32`` edge buffer.
 
-        Args:
-            array (list[tuple[int, int]]): A list of edge tuples, where u and v are
-                                           the original node IDs.
-            deduplicate (bool): Drop duplicate edges. Set to False only when the
-                                input is already known to be simple.
+    ``raw`` is interleaved ``u, v`` pairs (``u < v``, no self-loops or
+    duplicates). ``bytes`` input is used without copying; other buffer objects
+    are copied once. Set ``validate=True`` to bounds-check every endpoint.
+    """
+    return Graph(raw, n, nodes, validate=validate)
 
-        Returns:
-            Graph: A new Graph instance with internal contiguous IDs and a mapping
-                   back to original IDs.
-        """
-        old_to_new = {}
-        new_to_old = []
-        buf = _new_edge_buffer()
-        keys = _array("Q") if deduplicate else None
 
-        for u, v in array:
-            assert isinstance(u, int) and isinstance(v, int), "Node indices must be integers"
+def from_edge_list(edges, *, deduplicate: bool = True) -> Graph:
+    """Build a graph from an iterable of ``(u, v)`` label pairs.
 
-            if u == v:
-                continue  # Ignore self-loops
+    Labels are compressed to ``0..n-1``; self-loops are dropped and duplicates
+    removed unless ``deduplicate=False``.
+    """
+    builder = _Builder(deduplicate=deduplicate)
+    for u, v in edges:
+        if not isinstance(u, int) or not isinstance(v, int):
+            raise TypeError("node indices must be integers")
+        builder.add(u, v)
 
-            # Map U
-            if u not in old_to_new:
-                if len(new_to_old) >= _U32_MAX:
-                    raise OverflowError("graph has too many vertices for a uint32 edge buffer")
-                old_to_new[u] = len(new_to_old)
-                new_to_old.append(u)
+    raw, n, nodes = builder.finish()
+    if not raw:
+        raise ValueError("No valid edges provided")
+    return Graph(raw, n, nodes)
 
-            # Map V
-            if v not in old_to_new:
-                if len(new_to_old) >= _U32_MAX:
-                    raise OverflowError("graph has too many vertices for a uint32 edge buffer")
-                old_to_new[v] = len(new_to_old)
-                new_to_old.append(v)
 
-            internal_u = old_to_new[u]
-            internal_v = old_to_new[v]
-            if internal_u > internal_v:
-                internal_u, internal_v = internal_v, internal_u
+def from_file(
+    path,
+    *,
+    n: int | None = None,
+    labels: str = "auto",
+    deduplicate: bool = False,
+    delimiter: str | None = None,
+    comments: str | None = "#",
+    progress=None,
+) -> Graph:
+    """Stream an edge list from disk into compact storage.
 
-            if keys is not None:
-                keys.append((internal_u << 32) | internal_v)
-            else:
-                buf.append(internal_u)
-                buf.append(internal_v)
+    This is the bulk fast path: no tuple list and no Python set are built.
+    Files are read in binary mode; ``.gz`` paths are decompressed transparently.
 
-        if keys is not None:
-            _pack_edges(buf, _unique_keys(keys))
+    Args:
+        path: file path; a ``.gz`` suffix selects gzip.
+        n: vertex count. With ``labels="auto"`` this also selects the dense
+            fast path (labels must already be ``0..n-1``). Ignored for
+            ``labels="map"``, where ``n`` is inferred.
+        labels: ``"auto"`` (dense when ``n`` is given, else label compression),
+            ``"dense"`` (skip compression), or ``"map"`` (compress labels).
+        deduplicate: drop duplicate edges (memory-heavy: keeps 64-bit keys).
+        delimiter: field delimiter; whitespace by default.
+        comments: lines starting with this prefix are skipped.
+        progress: optional ``callable(edges_read, n_hint)`` invoked about every
+            million edges and once at the end.
+    """
+    if labels not in ("auto", "dense", "map"):
+        raise ValueError("labels must be 'auto', 'dense' or 'map'")
 
-        assert len(buf) > 0, "No valid edges provided"
+    path = str(path)
+    dense = labels == "dense" or (labels == "auto" and n is not None)
+    builder = _Builder(deduplicate=deduplicate, dense=dense, n=n if dense else None)
 
-        return cls(edges=buf, n=len(new_to_old), nodes=new_to_old)
+    prefix = comments.encode() if isinstance(comments, str) else comments
+    delim = delimiter.encode() if isinstance(delimiter, str) else delimiter
+    opener = _gzip_open if path.endswith(".gz") else open
 
-    @classmethod
-    def from_edge_file(
-        cls,
-        path,
-        comments: str = "#",
-        delimiter: str | None = None,
-        deduplicate: bool = False,
-    ) -> 'Graph':
-        """
-        Streams a whitespace-delimited edge list from disk into compact storage.
+    count = 0
+    with opener(path, "rb") as fh:
+        for line in fh:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if prefix and stripped.startswith(prefix):
+                continue
+            parts = stripped.split(delim) if delim is not None else stripped.split()
+            if len(parts) < 2:
+                continue
+            try:
+                u = int(parts[0])
+                v = int(parts[1])
+            except ValueError:
+                continue
 
-        Comment lines and malformed/short lines are skipped. Compressed ``.gz``
-        files are read transparently. Large SNAP-style files are already simple,
-        so ``deduplicate`` defaults to False to avoid building a huge set.
+            builder.add(u, v)
+            count += 1
+            if progress is not None and count % 1_000_000 == 0:
+                progress(count, n or 0)
 
-        Args:
-            path: File path (``.gz`` is detected by suffix).
-            comments (str): Lines starting with this prefix are skipped.
-            delimiter (str | None): Optional field delimiter; whitespace by default.
-            deduplicate (bool): Drop duplicate edges (may use NumPy if available).
+    if progress is not None:
+        progress(count, n or 0)
 
-        Returns:
-            Graph: A new Graph instance.
-        """
-        path = str(path)
-        opener = _gzip_open if path.endswith(".gz") else open
+    raw, inferred_n, nodes = builder.finish()
+    if not dense and n is not None and n != inferred_n:
+        raise ValueError(
+            f"n={n} does not match the {inferred_n} distinct labels in {path}"
+        )
+    if not raw:
+        raise ValueError("No valid edges provided")
+    return Graph(raw, inferred_n, nodes)
 
-        old_to_new = {}
-        new_to_old = []
-        buf = _new_edge_buffer()
-        keys = _array("Q") if deduplicate else None
 
-        with opener(path, "rt") as f:
-            for line in f:
-                stripped = line.strip()
-                if not stripped or stripped.startswith(comments):
-                    continue
-                parts = stripped.split(delimiter) if delimiter else stripped.split()
-                if len(parts) < 2:
-                    continue
-                try:
-                    u = int(parts[0])
-                    v = int(parts[1])
-                except ValueError:
-                    continue
-                if u == v:
-                    continue
+def from_adj_matrix(matrix) -> Graph:
+    """Build a graph from the strict upper triangle of a square matrix."""
+    n = len(matrix)
+    for row in matrix:
+        if len(row) != n:
+            raise ValueError("adjacency matrix must be square")
 
-                if u not in old_to_new:
-                    if len(new_to_old) >= _U32_MAX:
-                        raise OverflowError("graph has too many vertices for a uint32 edge buffer")
-                    old_to_new[u] = len(new_to_old)
-                    new_to_old.append(u)
+    buf = _new_edge_buffer()
+    append = buf.append
+    for i in range(n):
+        row = matrix[i]
+        for j in range(i + 1, n):
+            if row[j] > 0:
+                append(i)
+                append(j)
 
-                if v not in old_to_new:
-                    if len(new_to_old) >= _U32_MAX:
-                        raise OverflowError("graph has too many vertices for a uint32 edge buffer")
-                    old_to_new[v] = len(new_to_old)
-                    new_to_old.append(v)
+    return Graph(buf.tobytes(), n)
 
-                internal_u = old_to_new[u]
-                internal_v = old_to_new[v]
-                if internal_u > internal_v:
-                    internal_u, internal_v = internal_v, internal_u
 
-                if keys is not None:
-                    keys.append((internal_u << 32) | internal_v)
-                else:
-                    buf.append(internal_u)
-                    buf.append(internal_v)
+def from_networkx(G) -> Graph:
+    """Build a graph from a NetworkX graph, preserving its node labels."""
+    nodes = list(G.nodes)
+    index = {label: internal for internal, label in enumerate(nodes)}
 
-        if keys is not None:
-            _pack_edges(buf, _unique_keys(keys))
+    buf = _new_edge_buffer()
+    append = buf.append
+    for u, v in G.edges:
+        internal_u = index[u]
+        internal_v = index[v]
+        if internal_u > internal_v:
+            internal_u, internal_v = internal_v, internal_u
+        append(internal_u)
+        append(internal_v)
 
-        assert len(buf) > 0, "No valid edges provided"
-
-        return cls(edges=buf, n=len(new_to_old), nodes=new_to_old)
-
-    @classmethod
-    def from_networkx(cls, G: 'object') -> 'Graph':
-        """
-        Creates a Graph from an existing NetworkX graph object.
-        Note: This constructor assumes NetworkX node IDs are already contiguous
-        or will be handled by the `Graph` constructor's default `nodes` mapping.
-
-        Args:
-            G (object): A NetworkX graph object.
-
-        Returns:
-            Graph: A new Graph instance.
-        """
-        return cls(((u, v) for u, v in G.edges), n=G.number_of_nodes())
+    return Graph(buf.tobytes(), len(nodes), nodes)

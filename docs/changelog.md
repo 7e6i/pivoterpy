@@ -8,6 +8,9 @@ All notable changes to **pivoterpy** are summarized here. Release versions follo
 
 ### Changed
 
+- **Graph API (3.0):** constructors are module-level functions re-exported at package level (`pvt.from_file`, `pvt.from_buffer`, `pvt.from_edge_list`, `pvt.from_adj_matrix`, `pvt.from_networkx`); the `Graph.from_*` classmethods are gone. `from_edge_file` is renamed to `from_file`. `degrees` is now lazy (computed on first access by the selected backend), and `nodes` is a `range` when the labels are already `0..n-1`.
+- **Bulk graph input:** `from_file` reads binary, accepts `labels="dense"` to skip label compression, supports a `progress` callback, and keeps deduplication opt-in. New `from_buffer` wraps an already-normalized `uint32` buffer (zero-copy for `bytes`) with optional validation. `from_networkx` now preserves arbitrary node labels instead of requiring `0..n-1`.
+- **Dispatcher:** the counting kernels moved into `pivoterpy._dispatch` (`COUNT_KERNELS` / `counts()`), removing the `_rs_backend` shim and the unreachable CUDA wrapper. Solver no longer needs the degree list to bound `max_k`; each kernel caps at degeneracy + 1 itself.
 - **Python backend:** the pure-Python kernel now lives in `pivoterpy.reference` (`ReferenceKernel`) and serves as both the fallback and the test oracle; `pivoterpy._py_backend` is gone. Degeneracy ordering is shared between the reference kernel and `algorithms.degeneracy`.
 - **Vertex results:** both backends now apply the same sparse rule, omitting vertices with no clique of size 3 or larger. Previously the reference backend could include trivial-only entries.
 - **`pivoter(backend=...)`:** defaults to `None`, meaning the environment variable when set, otherwise Rust if the extension imports, otherwise the reference implementation. The unreachable CUDA branch was removed from the solver.

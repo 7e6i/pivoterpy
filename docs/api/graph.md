@@ -1,134 +1,147 @@
 # pivoterpy.graph
 
-The `graph` module defines the `Graph` type used by [`pivoter`](solver.md). All public constructors are also exposed on the package as `pvt.from_edge_list`, `pvt.from_edge_file`, `pvt.from_adj_matrix`, and `pvt.from_networkx`.
+The `graph` module defines the `Graph` container and its constructors. The constructors are module-level functions, re-exported at package level, so both spellings refer to the same object:
+
+```python
+import pivoterpy as pvt
+from pivoterpy.graph import Graph, from_file
+
+G = pvt.from_file("edges.txt")
+```
+
+> **3.0 changes:** constructors are no longer classmethods (`Graph.from_edge_list` is gone), `from_edge_file` is now `from_file`, `degrees` is lazy, and `nodes` may be a `range` rather than a list.
 
 ---
 
 ## `Graph`
 
-Represents an undirected simple graph: internal vertex IDs are contiguous `0 .. n-1`, with an optional map back to original labels.
-
-Edges are stored in a flat native-endian `uint32` buffer (a `bytes` object, two `uint32` values per edge), so memory is `8 * m` bytes rather than one Python object per edge. On a 117M-edge graph that is roughly 0.9 GB instead of ~7.5 GB. Because it is a `bytes` object, the Rust backend borrows it directly with no copy on the way in.
+An undirected simple graph with contiguous internal vertex ids `0 .. n-1`.
 
 ### Attributes
 
 | Name | Type | Description |
 |------|------|-------------|
-| `edges` | `Sequence[tuple[int, int]]` | Lazy view over the internal edges as `(u, v)` with `u < v`. Supports `len`, iteration, indexing, slicing, and set comparison; it is **not** a `list` |
+| `edges` | `Sequence[tuple[int, int]]` | Lazy view over internal edges as `(u, v)` with `u < v`. Supports `len`, iteration, indexing, slicing and set comparison; it is **not** a list. |
 | `n` | `int` | Number of vertices |
 | `m` | `int` | Number of edges |
-| `degrees` | `list[int]` | Degree per internal vertex ID |
-| `nodes` | `list[int]` | `nodes[i]` is the original label for internal vertex `i` |
-| `experimental` | — | Reserved (`None` after construction); not used by current backends |
+| `degrees` | `array('I')` | Degree per internal id. Computed on first access by the selected backend; never built for global-count runs. |
+| `nodes` | `Sequence` | `nodes[i]` is the original label for internal id `i`. A `range` when the labels were already `0..n-1`; a list otherwise. |
 
-Use `list(G.edges)` or `G.edge_bytes()` when you explicitly need a materialized form. `G.edge_bytes()` returns the native-endian flat buffer, which the Rust backend consumes without copying.
+`G.edge_bytes()` returns the native-endian flat `uint32` buffer. The Rust kernels borrow it directly; `bytes` input stays zero-copy.
 
-### Constructor (`__init__`)
-
-Normally you should use a classmethod below. The direct constructor builds a graph from already-normalized data:
+### Constructor
 
 ```python
-from pivoterpy.graph import Graph
-
-edges = [(0, 1), (1, 2)]
-G = Graph(edges=edges, n=3, nodes=[10, 20, 30])  # optional node id map
+Graph(edges, n, nodes=None, *, degrees=None, validate=False)
 ```
 
-- `edges`: internal `(u, v)` pairs, `u < v`, each edge once. May also be an existing flat `array('I')` buffer (`u0, v0, u1, v1, ...`).
-- `n`: vertex count (must cover all indices appearing in `edges`).
-- `nodes`: length `n`; defaults to `[0, 1, ..., n-1]` if omitted.
+`edges` may be:
+
+- `bytes` — flat native-endian `uint32` pairs, taken as-is (no copy);
+- `bytearray` / `memoryview` — same content, copied once into an immutable buffer;
+- `array('I')` — same content, copied once;
+- any iterable of `(u, v)` internal pairs — normalized to `u < v` and bounds-checked.
+
+`validate=True` additionally checks every endpoint of a byte buffer. Prefer the constructors below; they handle labels, self-loops and duplicates.
 
 ---
 
 ## `from_edge_list`
 
 ```python
-Graph.from_edge_list(array: list[tuple[int, int]]) -> Graph
+from_edge_list(edges, *, deduplicate=True) -> Graph
 ```
 
-Builds a graph from arbitrary integer vertex labels. Labels are compressed to `0 .. n-1`, duplicates and self-loops are dropped, and `nodes` records the inverse map.
+Builds a graph from an iterable of arbitrary integer label pairs. Labels are compressed to `0 .. n-1`, self-loops are dropped, and duplicates are removed unless `deduplicate=False`. This is the convenience path, not the bulk path: it touches every pair in Python.
 
 ```python
 import pivoterpy as pvt
-
 G = pvt.from_edge_list([(0, 1), (1, 2), (5, 0)])
 ```
 
-Raises if no valid edges remain after filtering. Duplicate removal uses NumPy `unique` when NumPy is installed, and a compact `set` of 64-bit keys otherwise.
-
-```python
-G = pvt.from_edge_list([(0, 1), (1, 2), (5, 0)], deduplicate=False)
-```
-
-Pass `deduplicate=False` when the input is already simple (or when you would rather deduplicate later) to skip the extra pass.
+Duplicate removal uses NumPy `unique` on packed 64-bit keys when NumPy is installed, and a compact `set` otherwise. Raises `ValueError` if no valid edges remain.
 
 ---
 
-## `from_edge_file`
+## `from_file`
 
 ```python
-Graph.from_edge_file(
-    path,
-    comments: str = "#",
-    delimiter: str | None = None,
-    deduplicate: bool = False,
-) -> Graph
+from_file(path, *, n=None, labels="auto", deduplicate=False,
+          delimiter=None, comments="#", progress=None) -> Graph
 ```
 
-Streams a whitespace-delimited edge list from disk directly into the compact buffer. This is the recommended entry point for large graphs: it never builds a list of Python tuples.
+The bulk fast path. Streams an edge list straight into the compact buffer; it never builds a list of tuples and never materializes the input file. Files are read in binary mode and `.gz` paths are decompressed transparently.
 
-- `.gz` paths are decompressed transparently.
-- Lines starting with `comments` are skipped, as are blank or short lines and self-loops.
-- `delimiter` defaults to arbitrary whitespace; pass e.g. `","` for CSV.
-- `deduplicate` defaults to `False` because SNAP-style `*ungraph` files are already simple.
+| Argument | Meaning |
+|---|---|
+| `n` | Vertex count. With `labels="auto"` this also selects the dense fast path. |
+| `labels` | `"auto"` (dense when `n` is given, else label compression), `"dense"` (labels must already be `0..n-1`), `"map"` (compress arbitrary labels; `n` is inferred). |
+| `deduplicate` | Drop duplicate edges. Off by default because SNAP-style files are simple; when on, 64-bit keys are retained until the end. |
+| `delimiter` | Field delimiter; arbitrary whitespace by default. |
+| `comments` | Lines starting with this prefix are skipped. |
+| `progress` | Optional `callable(edges_read, n_hint)` called about every million edges and once at the end. |
 
 ```python
-import pivoterpy as pvt
-
-G = pvt.from_edge_file("stress/data/com-orkut.ungraph.txt.gz")
+G = pvt.from_file("stress/data/com-orkut.ungraph.txt.gz")            # labels compressed
+G = pvt.from_file("normalized.bin.txt", n=3_072_441, labels="dense") # no label map
 ```
+
+`labels="dense"` is the fastest path but requires the ids in the file to already be `0..n-1`. Many SNAP files use sparse labels (for example `com-dblp` has 317,080 vertices but labels up to 425,956), so they need `labels="map"` or the default `auto` without `n`.
+
+Raises `ValueError` if no valid edges remain, if `n` does not match the number of distinct labels in `"map"` mode, or if an endpoint is out of range in dense mode.
+
+---
+
+## `from_buffer`
+
+```python
+from_buffer(raw, n, nodes=None, *, validate=False) -> Graph
+```
+
+Wraps an already-normalized flat `uint32` edge buffer: interleaved `u, v` pairs with `u < v`, no self-loops, no duplicates.
+
+```python
+G = pvt.from_buffer(open("edges.u32", "rb").read(), n=1_000_000)
+```
+
+`bytes` input is used without copying; other buffer objects are copied once. This is how to load a pre-normalized binary file with no parsing at all. With `validate=True` every endpoint is bounds-checked (O(m)).
 
 ---
 
 ## `from_adj_matrix`
 
 ```python
-Graph.from_adj_matrix(array: Sequence[Sequence[int | float | bool]]) -> Graph
+from_adj_matrix(matrix) -> Graph
 ```
 
-Expects a square matrix. Only the **strict upper triangle** is read; an edge `(i, j)` is added when `array[i][j] > 0` (so `True` counts as an edge). Diagonal and lower triangle are ignored.
+Expects a square matrix. Only the **strict upper triangle** is read; an edge `(i, j)` is added when `matrix[i][j] > 0`. Diagonal and lower triangle are ignored. Vertex `i` stays internal vertex `i`.
 
 ```python
-import pivoterpy as pvt
-
-matrix = [
-    [0, 1, 0],
-    [0, 0, 1],
-    [0, 0, 0],
-]
+matrix = [[0, 1, 0], [1, 0, 1], [0, 1, 0]]
 G = pvt.from_adj_matrix(matrix)
 ```
-
-Vertex `i` in the matrix stays internal vertex `i` (no relabeling).
 
 ---
 
 ## `from_networkx`
 
 ```python
-Graph.from_networkx(G: object) -> Graph
+from_networkx(G) -> Graph
 ```
 
-Imports `G.edges()` and uses `G.number_of_nodes()` as `n`. This matches graphs whose nodes are already integers `0 .. n-1` (for example `nx.path_graph(5)`).
-
-If your graph uses arbitrary labels (strings, non-contiguous integers, etc.), prefer relabeling first or use `from_edge_list(list(your_graph.edges()))`, which applies the same compression as the edge-list path.
+Imports `G.edges` and preserves the NetworkX node labels in `Graph.nodes`, so arbitrary labels (strings, non-contiguous integers) work. Internal ids follow the order of `G.nodes`.
 
 ```python
 import networkx as nx
-import pivoterpy as pvt
-
-Gnx = nx.complete_graph(4)
-G = pvt.from_networkx(Gnx)
+G = pvt.from_networkx(nx.karate_club_graph())
 ```
 
-NetworkX is not a hard dependency of the core package; install it when you need this constructor.
+NetworkX is optional; install it when you use this constructor.
+
+---
+
+## Notes
+
+- `edges` and `degrees` are lazy. Reading them materializes data, so avoid them on very large graphs unless you need them.
+- `set(G.edges)` works but materializes every tuple; prefer the buffer when you can.
+- Use `from_file` / `from_buffer` for large graphs, and `from_edge_list` / `from_adj_matrix` / `from_networkx` when convenience matters more than memory.

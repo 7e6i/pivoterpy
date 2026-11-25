@@ -31,7 +31,7 @@ def test_networkx(karate_graph):
     assert set(G.edges) == expected_edges
     
     # 2. Check metadata
-    assert G.degrees == expected_degrees
+    assert list(G.degrees) == expected_degrees
 
 
 def test_adj_matrix(karate_graph):
@@ -45,7 +45,7 @@ def test_adj_matrix(karate_graph):
     assert G.n == K.number_of_nodes()
     assert G.m == K.number_of_edges()
     assert set(G.edges) == expected_edges
-    assert G.degrees == expected_degrees
+    assert list(G.degrees) == expected_degrees
 
 
 def test_edge_list_standard(karate_graph):
@@ -99,7 +99,7 @@ def test_edge_list_self_loops():
     # Node 2 has a self-loop (2, 2)
     raw_edges = [(0, 1), (1, 2), (2, 2)]
     
-    G = pvt.Graph.from_edge_list(raw_edges)
+    G = pvt.from_edge_list(raw_edges)
     
     assert G.n == 3
     assert G.m == 2  # The self-loop should be ignored!

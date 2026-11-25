@@ -27,14 +27,18 @@ clique sizes) still takes a very long time, which motivates the GPU idea (sectio
 
 - `Graph` stores one native-endian `uint32` buffer (`bytes`, 8 bytes/edge);
   `Graph.edges` is a lazy `Sequence` view; `G.edge_bytes()` is borrowed by Rust.
-- `pvt.from_edge_file()` streams plain or `.gz` edge lists directly into that
-  buffer; `from_edge_list(deduplicate=True)` packs 64-bit keys and uses NumPy
-  `unique` when available.
+- Graph construction is split into a convenience tier and a bulk tier sharing
+  one builder: `from_edge_list` / `from_adj_matrix` / `from_networkx` keep the
+  kid gloves (labels, self-loops, dedup), while `from_file` and `from_buffer`
+  are the fast paths. `from_file` reads binary, supports `labels="dense"` to
+  skip the dictionary and a `progress` callback, and keeps dedup opt-in;
+  `from_buffer` wraps an already-normalized buffer (zero-copy for `bytes`).
+  Constructors are module-level functions re-exported at package level.
 - Rust kernels take `&Bound<PyBytes>`; `setup_graph` builds flat CSR
   (`offsets` + `nbrs`, `u32` neighbors) and compacts full neighborhoods in place,
   so there is no PyO3 edge copy, no `Vec<Vec<u32>>`, and no `by_degrees`.
 - The Python backend is single-process; `procs` only controls Rayon.
-- The stress harness streams through `from_edge_file` and writes indented JSON.
+- The stress harness streams through `from_file` and writes indented JSON.
 - The three Rust resolutions share one driver and one SCT traversal
   (`src/cpu/engine.rs`); each only supplies leaf attribution and output mapping.
 - `PIVOTERPY_VERBOSE=1|2` prints stage timings and weighted search progress to
@@ -48,17 +52,28 @@ clique sizes) still takes a very long time, which motivates the GPU idea (sectio
   forward intersection, one linear merge per oriented edge), not a wrapper around
   the SCT: as-skitter drops from ~32 s (`min_k=3, max_k=3`, `procs=4`) to ~1.2 s.
 - Backend parity is enforced, not just claimed: `pivoterpy._dispatch.KERNELS`
-  registers both implementations of every primitive, `tests/test_api_parity.py`
-  checks the registry against the public namespace, and
-  `tests/test_backends_differential.py` compares Rust against the reference on
-  generated graphs (all resolutions, several `k` windows, isolated vertices).
-  `PIVOTERPY_BACKEND` selects either side for `pivoter()` and the algorithms.
+  registers both implementations of every primitive and `COUNT_KERNELS` does the
+  same for counting, `tests/test_api_parity.py` checks the registry against the
+  public namespace, and `tests/test_backends_differential.py` compares Rust
+  against the reference on generated graphs (all resolutions, several `k`
+  windows, isolated vertices). `PIVOTERPY_BACKEND` selects either side for
+  `pivoter()` and the algorithms.
+- The dispatcher owns both the counting kernels and the primitives, so solver.py
+  has no backend branching and the `_rs_backend` shim plus the unreachable CUDA
+  wrapper are gone.
+- `Graph.degrees` is lazy and compact (`array('I')`), computed on first access by
+  the selected backend; global-count runs never build it. `nodes` is a `range`
+  when labels are already `0..n-1`, and the solver no longer needs degrees to
+  bound `max_k`.
 
 Remaining known gaps from that work:
 
-- `Graph.degrees` is still a `list[int]` (~110 MB at orkut: 3M Python ints plus
-  list slots). An `array('I')` would cut it ~10x, but it is a public attribute and
-  some tests compare it to a list, so it needs an API decision.
+- `from_file` still builds an `array('I')` and copies it to `bytes` at the end,
+  a transient second full edge buffer (~0.94 GB at orkut). Loading directly into
+  an immutable buffer, or a mmap-backed representation, is blocked by PyO3's
+  `PyBytes` borrow (abi3 cannot use the buffer protocol).
+- `deduplicate=True` on `from_file`/`from_edge_list` still holds one 64-bit key
+  per edge until the end (~1.9 GB at orkut).
 - `setup_graph` still uses several `usize` `n`-sized arrays (`pos`, `vert`,
   `degen_ranks`, `core_numbers`, cursors). `u32` would save ~60-80 MB at orkut;
   low priority now that peak is under 3 GB.
@@ -262,7 +277,7 @@ This is also what makes a future GPU tail possible without device-side big ints.
 
 The three ID mappings are fine and none forces `BigUint`:
 
-1. original labels → `0..n-1` (Python, `Graph.from_edge_list` / `from_edge_file`);
+1. original labels → `0..n-1` (Python, `from_edge_list` / `from_file`);
 2. internal IDs → compressed valid roots (Rust `setup_graph`, a residency
    optimization for dense bitsets);
 3. valid roots → original labels on output (`valid_roots` + `solver._remapping`).

@@ -11,17 +11,18 @@ implementation lives in ``pivoterpy.reference`` and can be selected with
 ``pivoterpy.algorithms``.
 """
 
-from .graph import Graph
+from .graph import (
+    Graph,
+    from_adj_matrix,
+    from_buffer,
+    from_edge_list,
+    from_file,
+    from_networkx,
+)
 from .solver import pivoter
 
 from . import algorithms
 from . import reference
-
-# Alias the graph constructors directly to the package level
-from_edge_list = Graph.from_edge_list
-from_edge_file = Graph.from_edge_file
-from_adj_matrix = Graph.from_adj_matrix
-from_networkx = Graph.from_networkx
 
 __all__ = [
     "Graph",
@@ -29,7 +30,8 @@ __all__ = [
     "algorithms",
     "reference",
     "from_edge_list",
-    "from_edge_file",
+    "from_file",
+    "from_buffer",
     "from_adj_matrix",
     "from_networkx",
 ]
