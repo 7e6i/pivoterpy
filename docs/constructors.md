@@ -13,6 +13,8 @@ the contract or the constructor raises.
 The per-edge work (parsing, label interning, normalization, deduplication,
 bounds checks) happens in Rust. Python only opens files and wraps results.
 
+Graph/result API details and persistence are in [Usage](usage.md).
+
 ---
 
 ## `n` is the declared vertex count

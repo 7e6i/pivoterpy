@@ -142,6 +142,49 @@ class Graph:
         """Native-endian flat ``u32`` pairs, borrowed by the Rust backend."""
         return self._edges
 
+    def __len__(self) -> int:
+        return self.n
+
+    def __repr__(self) -> str:
+        return f"<Graph n={self.n} m={self.m}>"
+
+    def number_of_nodes(self) -> int:
+        """Number of vertices (NetworkX-compatible alias for ``n``)."""
+        return self.n
+
+    def number_of_edges(self) -> int:
+        """Number of edges (NetworkX-compatible alias for ``m``)."""
+        return self.m
+
+    def is_directed(self) -> bool:
+        """This graph type is always undirected."""
+        return False
+
+    def label(self, internal_id: int):
+        """Original label for ``internal_id``, or the id itself when unlabeled."""
+        if not 0 <= internal_id < self.n:
+            raise IndexError("vertex id out of range")
+        if self._labels is None:
+            return internal_id
+        if isinstance(self._labels, Mapping):
+            return self._labels.get(internal_id, internal_id)
+        if internal_id < len(self._labels):
+            return self._labels[internal_id]
+        return internal_id
+
+    def to_edge_list(self) -> list:
+        """Flat list of original labels, two per edge."""
+        out = []
+        for u, v in self.edges:
+            out.append(self.label(u))
+            out.append(self.label(v))
+        return out
+
+    def to_edge_pairs(self) -> list[tuple]:
+        """List of ``(label_u, label_v)`` tuples in original labels."""
+        flat = self.to_edge_list()
+        return [(flat[i], flat[i + 1]) for i in range(0, len(flat), 2)]
+
     @property
     def nodes(self):
         """Lazy ``{internal id: original label}`` map, or ``None`` for ids."""

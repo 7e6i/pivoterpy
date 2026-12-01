@@ -8,7 +8,13 @@ import pivoterpy as pvt
 
 
 def test_public_surface_is_rust_only():
-    assert pvt.__all__ == ["pivoter", "graph", "algorithms"]
+    assert pvt.__all__ == [
+        "pivoter",
+        "PivoterResult",
+        "load_result",
+        "graph",
+        "algorithms",
+    ]
     assert not hasattr(pvt, "reference")
     assert "backend" not in inspect.signature(pvt.pivoter).parameters
 

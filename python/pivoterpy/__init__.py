@@ -22,8 +22,9 @@ debugging and differential tests, not for user code.
 """
 
 from .solver import pivoter
+from .results import PivoterResult, load_result
 
 from . import algorithms
 from . import graph
 
-__all__ = ["pivoter", "graph", "algorithms"]
+__all__ = ["pivoter", "PivoterResult", "load_result", "graph", "algorithms"]
