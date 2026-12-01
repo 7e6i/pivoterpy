@@ -2,9 +2,9 @@
 
 > *"I fear not the man who has implemented 1000 clique counting algorithms, I fear the man who has implemented 1 clique counting algorithm a thousand times" - Sun Tzu, The Art of War*
 
-**pivoterpy** — exact clique counting in Python and Rust, powered by the Pivoter algorithm ([Jain & Seshadhri, 2020](https://arxiv.org/abs/2001.06784)). You get a small Python API: build a graph, run `pivoter`, read counts at **global**, **vertex**, or **edge** resolution. Work is done by a **Rust** extension by default, with a pure **Python** backend when you need it.
+**pivoterpy** — exact clique counting powered by the Rust [Pivoter](https://arxiv.org/abs/2001.06784) algorithm of Jain & Seshadhri (2020). You get a small Python API: build a graph, run `pivoter`, read counts at **global**, **vertex**, or **edge** resolution. The work is done by a compiled Rust extension.
 
-**Repo:** [github.com/7e6i/pivoterpy](https://github.com/7e6i/pivoterpy) · **Documentation:** [docs](docs/README.md)
+**Repo:** [github.com/7e6i/pivoterpy](https://github.com/7e6i/pivoterpy)
 
 ---
 
@@ -14,7 +14,26 @@
 pip install pivoterpy
 ```
 
-From source (needs [Rust](https://www.rust-lang.org/) + [Maturin](https://www.maturin.rs/)): clone the repo, then `maturin develop --release` in the project root. More detail: [Installation](docs/installation.md).
+In a notebook (including Google Colab):
+
+```python
+!pip install -q pivoterpy
+```
+
+Prebuilt wheels cover **CPython 3.10+** on:
+
+- Linux x86_64 and aarch64 (glibc 2.17+)
+- macOS 11+ (Intel and Apple Silicon)
+- Windows x64
+
+A source distribution is published for other platforms. Building it needs a Rust toolchain and [Maturin](https://www.maturin.rs/):
+
+```bash
+pip install maturin
+pip install --no-binary pivoterpy pivoterpy
+```
+
+The compiled extension is required. If it cannot be imported, pivoterpy raises an `ImportError` with the platform details and install commands instead of silently falling back to a slow path.
 
 ---
 
@@ -23,14 +42,14 @@ From source (needs [Rust](https://www.rust-lang.org/) + [Maturin](https://www.ma
 ```python
 import pivoterpy as pvt
 
-G = pvt.graph.from_edge_list([(0, 1), (1, 2), (2, 0)])
-P = pvt.pivoter(G)  # default: resolution="global", backend="rust"
+G = pvt.graph.from_edge_list([0, 1, 1, 2, 2, 0])
+P = pvt.pivoter(G)  # resolution="global" by default
 
 # P.global_counts[k] == number of k-cliques
 print(P.global_counts)
 ```
 
-Use `resolution="vertex"` or `"edge"` for local counts; `backend="python"` if the Rust wheel is not available. See [Usage](docs/usage.md).
+Use `resolution="vertex"` or `"edge"` for local counts, and `procs=N` for parallelism. Constructor rules live in [`docs/constructors.md`](docs/constructors.md).
 
 ---
 

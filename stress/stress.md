@@ -1,7 +1,7 @@
 # Stress tests
 
 Standardized stress-test suite for **pivoterpy**. The goal is to make
-performance and memory behavior comparable across commits, backends, machines,
+performance and memory behavior comparable across commits, machines,
 and resolutions, and to catch out-of-memory regressions on real-world graphs.
 
 ## References
@@ -62,10 +62,9 @@ For each graph in the active tier:
 
 | Dimension | Values |
 |---|---|
-| Backend | `rust` (required); `python` only on `com-dblp`/small subgraphs |
 | Resolution | `global`, `vertex`, `edge` |
 | `k` range | `[3,3]` (triangles), `[4,4]`, `[4,8]`, `[3,None]` where feasible |
-| `procs` | Rust: `1`, `2`, `4`; Python: `1` only (single-process) |
+| `procs` | `1`, `2`, `4` |
 | Ordering | same graph object reused across runs where possible |
 | Repetitions | 3; report median and max |
 
@@ -94,8 +93,8 @@ Every run should automatically check:
 8. Euler characteristic / curvature totals match the counts they are derived from.
 
 For `k >= 4`, there is no published ground truth for these graphs. Cross-check
-by comparing `rust` against `python` on induced subgraphs, and by comparing
-`global` against `vertex`/`edge` resolutions on smaller graphs.
+by comparing `global` against `vertex`/`edge` resolutions on smaller graphs, and
+against the private reference implementation on induced subgraphs.
 
 ## Dataset preparation
 
@@ -147,12 +146,11 @@ the summary. To watch a long configuration live, either run the worker directly
 
 ```bash
 PIVOTERPY_VERBOSE=2 .venv/bin/python stress/run_stress.py worker \
-    --graph com-lj --backend rust --procs 4 --min-k 3 --max-k 3
+    --graph com-lj --procs 4 --min-k 3 --max-k 3
 ```
 
 or temporarily let the harness inherit stderr. `PIVOTERPY_VERBOSE=1` gives stage
-timings; `=2` also prints weighted search progress (see
-[Usage](../docs/usage.md#debug-output)). Only the Rust backend implements it.
+timings; `=2` also prints weighted search progress.
 
 See [ideas.md](ideas.md) for the performance, memory, and GPU work items this
 suite is meant to validate.

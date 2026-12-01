@@ -6,11 +6,11 @@ build-backend = "maturin"
 name = "pivoterpy"
 # version is specified in Cargo.toml
 dynamic = ["version"] 
-description = "Exact clique counting in Python and Rust, powered by the Pivoter algorithm."
+description = "Exact clique counting powered by the Rust Pivoter algorithm."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.txt"]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = []
 
 keywords = [
@@ -50,4 +50,4 @@ dev = [
 [tool.maturin]
 python-source = "python"
 module-name = "pivoterpy.pivoter_rust"
-features = ["pyo3/extension-module", "pyo3/abi3-py38", "pyo3/generate-import-lib", "pyo3/num-bigint"]
+features = ["pyo3/extension-module", "pyo3/abi3-py310", "pyo3/generate-import-lib", "pyo3/num-bigint"]

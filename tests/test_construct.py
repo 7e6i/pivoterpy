@@ -5,6 +5,10 @@ import networkx as nx
 import pivoterpy as pvt
 
 
+def _flat(edges):
+    return [label for edge in edges for label in edge]
+
+
 @pytest.fixture
 def karate_graph():
     """Generates the Karate Club graph and its normalized components."""
@@ -51,7 +55,7 @@ def test_adj_matrix(karate_graph):
 def test_edge_list_standard(karate_graph):
     K, expected_edges, expected_degrees = karate_graph
     
-    G = pvt.graph.from_edge_list(list(K.edges()))
+    G = pvt.graph.from_edge_list(_flat(K.edges()))
  
     assert G.n == K.number_of_nodes()
     assert G.m == K.number_of_edges()
@@ -84,14 +88,14 @@ def test_edge_list_mapping(karate_graph):
     # Corrupt the node IDs by multiplying them by 100 (e.g., node 1 becomes 100)
     messy_edges = [(u * 100, v * 100) for u, v in K.edges()]
     
-    G = pvt.graph.from_edge_list(messy_edges)
+    G = pvt.graph.from_edge_list(_flat(messy_edges))
     
     # 1. Did it correctly compress back down to exactly 34 internal nodes?
     assert G.n == 34
     
-    # 2. Did it store the original messy IDs in the translation array?
+    # 2. Did it store the original messy IDs in the translation map?
     expected_original_ids = sorted([n * 100 for n in K.nodes()])
-    assert sorted(G.nodes) == expected_original_ids
+    assert sorted(G.nodes.values()) == expected_original_ids
 
 
 def test_edge_list_self_loops():
@@ -99,7 +103,7 @@ def test_edge_list_self_loops():
     # Node 2 has a self-loop (2, 2)
     raw_edges = [(0, 1), (1, 2), (2, 2)]
     
-    G = pvt.graph.from_edge_list(raw_edges)
+    G = pvt.graph.from_edge_list(_flat(raw_edges))
     
     assert G.n == 3
     assert G.m == 2  # The self-loop should be ignored!

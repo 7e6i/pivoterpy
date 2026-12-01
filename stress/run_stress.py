@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Standardized global-count stress tests for pivoterpy.
 
-Runs the Rust backend at ``procs`` 1, 2, and 4, and the pure-Python reference
-backend single-process, against the SNAP graphs described in
-``stress/stress.md``. Only ``resolution="global"`` is covered for now.
+Runs the Rust kernel at ``procs`` 1, 2, and 4 against the SNAP graphs described
+in ``stress/stress.md``. Only ``resolution="global"`` is covered for now.
 
-Each (graph, backend, procs) configuration runs in its own subprocess so that
+Each (graph, procs) configuration runs in its own subprocess so that
 peak RSS and failures are isolated. The driver records wall time, load time,
 solve time, peak RSS, the returned counts, and correctness checks.
 
 Examples
 --------
     python stress/run_stress.py --graphs com-dblp
-    python stress/run_stress.py --graphs as-skitter com-lj --backends rust
+    python stress/run_stress.py --graphs as-skitter com-lj
     python stress/run_stress.py --graphs com-dblp --min-k 3 --max-k 3
 
 Results are written as indented JSON to ``stress/results/`` (gitignored) and a
@@ -52,7 +51,6 @@ GRAPHS = {
 }
 
 DEFAULT_PROCS = (1, 2, 4)
-DEFAULT_BACKENDS = ("python", "rust")
 RESULT_PREFIX = "RESULT_JSON:"
 
 
@@ -102,7 +100,6 @@ def run_worker(args: argparse.Namespace) -> int:
 
     record: dict = {
         "graph": name,
-        "backend": args.backend,
         "procs": args.procs,
         "resolution": "global",
         "min_k": args.min_k,
@@ -124,7 +121,6 @@ def run_worker(args: argparse.Namespace) -> int:
         P = pvt.pivoter(
             G,
             resolution="global",
-            backend=args.backend,
             procs=args.procs,
             min_k=args.min_k,
             max_k=args.max_k,
@@ -164,7 +160,7 @@ def run_worker(args: argparse.Namespace) -> int:
 
     except MemoryError:
         record["error"] = "MemoryError"
-    except Exception as exc:  # solver calls sys.exit on some failures
+    except Exception as exc:
         record["error"] = f"{type(exc).__name__}: {exc}"
 
     usage = resource.getrusage(resource.RUSAGE_SELF)
@@ -184,7 +180,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     w = sub.add_parser("worker", help=argparse.SUPPRESS)
     w.add_argument("--graph", required=True, choices=sorted(GRAPHS))
-    w.add_argument("--backend", required=True, choices=DEFAULT_BACKENDS, default="rust")
     w.add_argument("--procs", required=True, type=int, default=4)
     w.add_argument("--min-k", type=int, default=None)
     w.add_argument("--max-k", type=int, default=None)
@@ -197,12 +192,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=["all"],
         metavar="GRAPH",
         help="graph names, or 'all' (default)",
-    )
-    d.add_argument(
-        "--backends",
-        nargs="+",
-        default=list(DEFAULT_BACKENDS),
-        choices=DEFAULT_BACKENDS,
     )
     d.add_argument(
         "--procs",
@@ -269,7 +258,6 @@ def parse_gnu_time(path: Path) -> float | None:
 
 def run_one(
     graph: str,
-    backend: str,
     procs: int,
     args: argparse.Namespace,
 ) -> dict:
@@ -277,7 +265,6 @@ def run_one(
     path = data_path(filename)
     base = {
         "graph": graph,
-        "backend": backend,
         "procs": procs,
         "resolution": "global",
         "min_k": args.min_k,
@@ -297,8 +284,6 @@ def run_one(
         "worker",
         "--graph",
         graph,
-        "--backend",
-        backend,
         "--procs",
         str(procs),
     ]
@@ -320,7 +305,7 @@ def run_one(
         cmd = worker_cmd
 
     print(
-        f"running graph={graph} backend={backend} procs={procs} ...",
+        f"running graph={graph} procs={procs} ...",
         file=sys.stderr,
         flush=True,
     )
@@ -396,7 +381,6 @@ def summarise(record: dict) -> str:
         [
             f"{status:14}",
             f"{record.get('graph', '?'):14}",
-            f"{record.get('backend', '?'):6}",
             f"{record.get('procs', '?'):>2}",
             f"load={record.get('load_s', '-'):>9}",
             f"solve={record.get('solve_s', '-'):>9}",
@@ -427,7 +411,6 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     print(f"graphs:   {', '.join(graphs)}")
-    print(f"backends: {', '.join(args.backends)}")
     print(f"procs:    {', '.join(map(str, args.procs))}")
     print(f"resolution: global  min_k={args.min_k}  max_k={args.max_k}")
     print(f"repeat:   {args.repeat}  timeout: {args.timeout or 'none'}")
@@ -436,25 +419,17 @@ def main(argv: list[str] | None = None) -> int:
     results: list[dict] = []
     failures = 0
     for graph in graphs:
-        for backend in args.backends:
-            # The Python backend is single-process; procs only affects Rust.
-            backend_procs = [1] if backend == "python" else args.procs
-            if backend == "python" and args.procs != [1]:
-                print(
-                    "note: python backend is single-process; running procs=1 only",
-                    file=sys.stderr,
-                )
-            for procs in backend_procs:
-                for _ in range(args.repeat):
-                    record = run_one(graph, backend, procs, args)
-                    results.append(record)
-                    print(summarise(record))
-                    if record.get("status") == "invariant-fail":
-                        failures += 1
-                    elif record.get("status") == "error":
-                        failures += 1
-                    elif record.get("status") == "timeout" and args.fail_on_timeout:
-                        failures += 1
+        for procs in args.procs:
+            for _ in range(args.repeat):
+                record = run_one(graph, procs, args)
+                results.append(record)
+                print(summarise(record))
+                if record.get("status") == "invariant-fail":
+                    failures += 1
+                elif record.get("status") == "error":
+                    failures += 1
+                elif record.get("status") == "timeout" and args.fail_on_timeout:
+                    failures += 1
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = args.results / f"run-{stamp}-{os.getpid()}.json"

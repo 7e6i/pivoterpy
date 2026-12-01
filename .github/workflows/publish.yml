@@ -1,6 +1,6 @@
 # .github/workflows/publish.yml
 # Builds wheels for all supported platforms via wheels.yml, install-tests them,
-# then publishes to PyPI. Wheels use default Cargo features (no `cuda`).
+# then publishes to PyPI.
 
 name: Publish to PyPI
 

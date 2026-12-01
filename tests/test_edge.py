@@ -4,7 +4,9 @@ import pytest
 import networkx as nx
 import pivoterpy as pvt
 
-BACKENDS = ["python", "rust"]
+
+def _flat(edges):
+    return [label for edge in edges for label in edge]
 
 
 @pytest.fixture
@@ -47,13 +49,12 @@ def karate_graph():
 
 # --- THE TESTS ---
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_edge_symmetry(complete_graph, backend):
+def test_edge_symmetry(complete_graph):
     """Proves that a mathematically perfect dense graph returns identical arrays for all edges."""
     edges, expected_e_counts, expected_v_counts = complete_graph
-    G = pvt.graph.from_edge_list(edges)
+    G = pvt.graph.from_edge_list(_flat(edges))
 
-    P = pvt.pivoter(G, resolution="e", backend=backend)
+    P = pvt.pivoter(G, resolution="e")
     
     # 1. Did it return exactly 10 edges (10 choose 2)?
     assert len(P.edge_counts) == 10

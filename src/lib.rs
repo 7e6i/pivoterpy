@@ -6,20 +6,20 @@
 use pyo3::prelude::*;
 
 mod cpu;
-//mod gpu_backend;
+mod graph_build;
 
-use cpu::{count_global, count_vertex, count_edge, degeneracy, degrees, triangles};
-//use gpu_backend::count_global_cuda;
-
+use cpu::{count_edge, count_global, count_vertex, degeneracy, degrees, triangles};
+use graph_build::{
+    build_from_adj, build_from_file, build_from_labels, build_from_nodes_edges,
+    canonicalize_buffer, canonicalize_pairs,
+};
 
 /// Initializes the `pivoter_rust` Python module.
 ///
-/// This function binds the exported Rust functions `count_global`,
-/// `count_vertex`, and `count_edge` so they can be called directly
-/// from the Python backend wrapper.
+/// This function binds the counting kernels, the reusable primitives, and the
+/// private graph-construction helpers used by `pivoterpy.graph`.
 #[pymodule]
 fn pivoter_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    
     // CPU functions
     m.add_function(wrap_pyfunction!(count_global, m)?)?;
     m.add_function(wrap_pyfunction!(count_vertex, m)?)?;
@@ -30,9 +30,13 @@ fn pivoter_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(degeneracy, m)?)?;
     m.add_function(wrap_pyfunction!(triangles, m)?)?;
 
+    // Graph construction (private helpers used by pivoterpy.graph)
+    m.add_function(wrap_pyfunction!(build_from_file, m)?)?;
+    m.add_function(wrap_pyfunction!(build_from_labels, m)?)?;
+    m.add_function(wrap_pyfunction!(build_from_adj, m)?)?;
+    m.add_function(wrap_pyfunction!(build_from_nodes_edges, m)?)?;
+    m.add_function(wrap_pyfunction!(canonicalize_buffer, m)?)?;
+    m.add_function(wrap_pyfunction!(canonicalize_pairs, m)?)?;
 
-    // GPU functions
-    //m.add_function(wrap_pyfunction!(count_global_cuda, m)?)?;
-    
     Ok(())
 }

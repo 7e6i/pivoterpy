@@ -1,11 +1,11 @@
 """Pure-Python reference implementations of the graph primitives.
 
-These are the correctness oracle for the Rust kernels and the implementations
-used by ``backend="python"``. They favor clarity over speed and are only meant
-for small and medium graphs.
+These are the correctness oracle for the Rust kernels and are used by the
+differential tests. They favor clarity over speed and are only meant for small
+and medium graphs.
 
 All vertex identifiers here are the graph's internal ids (``0..n-1``); use
-``Graph.nodes`` to map them back to the labels you supplied.
+``Graph.nodes`` (a ``dict``) to map them back to the labels you supplied.
 """
 
 from array import array

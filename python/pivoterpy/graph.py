@@ -2,24 +2,28 @@
 
 The class is intentionally small: it owns the canonical edge buffer, the vertex
 count and the label mapping, and nothing else. Degrees are computed on first
-access (by the selected backend) rather than eagerly, and edges are exposed
-through a lazy view so a large graph never materializes Python tuples.
+access by the Rust backend rather than eagerly, and edges are exposed through
+a lazy view so a large graph never materializes Python tuples.
 
 Constructors are module-level functions in this module and are not re-exported
 at package level::
 
     import pivoterpy as pvt
-    G = pvt.graph.from_file("edges.txt")          # bulk fast path
-    G = pvt.graph.from_edge_list([(0, 1), (1, 2)])  # convenience
-    G = pvt.graph.from_buffer(raw, n)             # already-normalized buffer
+    G = pvt.graph.from_file("edges.txt")
+    G = pvt.graph.from_edge_list([0, 1, 1, 2])
+    G = pvt.graph.from_adj_matrix(matrix, epsilon=1e-9)
+    G = pvt.graph.from_buffer(raw, n)
+
+Every constructor returns a simple undirected graph: self-loops are dropped,
+duplicate edges are removed, and the edge buffer is sorted. See
+``docs/constructors.md`` for the full contract.
 """
 
 from array import array as _array
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from gzip import open as _gzip_open
 
-
-_U32_MAX = 0xFFFFFFFF
+from . import _backend
 
 
 class _EdgeView(Sequence):
@@ -55,119 +59,6 @@ class _EdgeView(Sequence):
         return f"<Graph.edges [{preview}{more}] ({len(self)} edges)>"
 
 
-def _new_edge_buffer() -> _array:
-    buf = _array("I")
-    if buf.itemsize != 4:
-        raise RuntimeError("this platform does not provide 32-bit unsigned ints")
-    return buf
-
-
-def _unique_keys(keys: _array):
-    """Return the unique encoded edge keys, using NumPy when available."""
-    if not keys:
-        return ()
-    if keys.itemsize != 8:
-        raise RuntimeError("this platform does not provide 64-bit unsigned ints")
-    try:
-        import numpy as np
-    except ImportError:
-        # Fallback: still much smaller than a set of Python tuples.
-        return sorted(set(keys))
-    return np.unique(np.frombuffer(keys, dtype=np.uint64))
-
-
-def _pack_edges(buf: _array, keys) -> None:
-    append = buf.append
-    for key in keys:
-        key = int(key)
-        append(key >> 32)
-        append(key & _U32_MAX)
-
-
-class _Builder:
-    """Accumulate edges, compressing labels and optionally deduplicating.
-
-    Two label modes:
-
-    * ``dense=False``: arbitrary hashable labels are mapped to ``0..n-1`` as
-      they are encountered.
-    * ``dense=True``: labels are assumed to already be the internal ids. If
-      ``n`` is supplied, endpoints are bounds-checked; otherwise ``n`` becomes
-      ``max_label + 1``.
-    """
-
-    __slots__ = (
-        "_buf",
-        "_keys",
-        "_dense",
-        "_n",
-        "_max_label",
-        "_old_to_new",
-        "_new_to_old",
-    )
-
-    def __init__(self, *, deduplicate: bool = False, dense: bool = False, n=None):
-        self._buf = _new_edge_buffer()
-        self._keys = _array("Q") if deduplicate else None
-        self._dense = dense
-        self._n = n
-        self._max_label = -1
-        self._old_to_new = None if dense else {}
-        self._new_to_old = None if dense else []
-
-    def add(self, u, v) -> None:
-        if u == v:
-            return
-
-        if self._dense:
-            if self._n is not None and (u >= self._n or v >= self._n):
-                raise ValueError("edge endpoint is outside the node range")
-            if u > self._max_label:
-                self._max_label = u
-            if v > self._max_label:
-                self._max_label = v
-            internal_u, internal_v = u, v
-        else:
-            internal_u = self._label(u)
-            internal_v = self._label(v)
-
-        if internal_u > internal_v:
-            internal_u, internal_v = internal_v, internal_u
-
-        if self._keys is not None:
-            self._keys.append((internal_u << 32) | internal_v)
-        else:
-            self._buf.append(internal_u)
-            self._buf.append(internal_v)
-
-    def _label(self, label) -> int:
-        mapping = self._old_to_new
-        new_id = mapping.get(label)
-        if new_id is None:
-            new_id = len(self._new_to_old)
-            if new_id >= _U32_MAX:
-                raise OverflowError(
-                    "graph has too many vertices for a uint32 edge buffer"
-                )
-            mapping[label] = new_id
-            self._new_to_old.append(label)
-        return new_id
-
-    def finish(self):
-        """Return ``(raw_bytes, n, nodes)``; ``nodes`` is None for dense mode."""
-        if self._keys is not None:
-            _pack_edges(self._buf, _unique_keys(self._keys))
-
-        if self._dense:
-            n = self._n if self._n is not None else self._max_label + 1
-            nodes = None
-        else:
-            n = len(self._new_to_old)
-            nodes = self._new_to_old
-
-        return self._buf.tobytes(), n, nodes
-
-
 class Graph:
     """An undirected simple graph with contiguous internal vertex ids.
 
@@ -176,27 +67,36 @@ class Graph:
         n: number of vertices.
         m: number of edges.
         degrees: degree per internal id. Computed on first access through the
-            selected backend and returned as a compact ``array('I')``.
-        nodes: ``nodes[i]`` is the original label of internal id ``i``. When the
-            input labels were already ``0..n-1`` this is a ``range`` (no list
-            is built).
+            Rust backend and returned as a compact ``array('I')``.
+        nodes: ``dict`` mapping internal id -> original label, or ``None`` when
+            the labels are the ids (adjacency matrices, buffers). For mapped
+            inputs with ``n`` larger than the observed labels, only observed
+            ids appear. Built lazily on first access.
     """
 
-    __slots__ = ("_edges", "_view", "_nodes", "_degrees", "n", "m")
+    __slots__ = ("_edges", "_view", "_labels", "_nodes_cache", "_degrees", "n", "m")
 
-    def __init__(self, edges, n: int, nodes=None, *, degrees=None, validate: bool = False):
+    def __init__(self, edges, n: int, nodes=None):
         """Create a graph from an edge buffer or iterable of internal pairs.
 
         ``edges`` may be:
 
         * ``bytes`` / ``bytearray`` / ``memoryview`` — flat native-endian
-          ``uint32`` pairs, taken as-is (no copy for ``bytes``);
-        * ``array('I')`` — same content, copied once into an immutable buffer;
-        * any iterable of ``(u, v)`` internal pairs — normalized to ``u < v``
-          and bounds-checked.
+          ``uint32`` pairs;
+        * ``array('I')`` — same content;
+        * any iterable of ``(u, v)`` internal pairs.
 
-        ``validate=True`` additionally checks every endpoint in a byte buffer.
+        Buffers are validated and canonicalized in Rust: out-of-range
+        endpoints raise ``ValueError``, and the result is always sorted with
+        self-loops and duplicates removed.
+
+        ``nodes`` is optional label metadata: a mapping ``{id: label}`` or a
+        sequence indexed by internal id. ``len(G.nodes)`` may be smaller than
+        ``n`` when higher ids are isolated and unlabeled.
         """
+        n = _check_n(n)
+        labels = _normalize_nodes(nodes, n)
+
         if isinstance(edges, bytes):
             raw = edges
         elif isinstance(edges, _array) and edges.typecode == "I":
@@ -205,33 +105,33 @@ class Graph:
             raw = bytes(edges)
         elif isinstance(edges, _array):
             raise TypeError("edge buffers must use array('I')")
+        elif hasattr(edges, "__iter__"):
+            raw, _ = _backend.canonicalize_pairs(edges, n)
+            self._init_canonical(raw, n, labels)
+            return
         else:
-            buf = _new_edge_buffer()
-            append = buf.append
-            for u, v in edges:
-                if not (0 <= u < n and 0 <= v < n):
-                    raise ValueError("edge endpoint is outside the node range")
-                if u > v:
-                    u, v = v, u
-                append(u)
-                append(v)
-            raw = buf.tobytes()
+            raise TypeError(
+                "edges must be a flat uint32 buffer or an iterable of (u, v) pairs"
+            )
 
-        if len(raw) % 8:
-            raise ValueError("edge buffer length is not a multiple of 8 bytes")
+        raw, m = _backend.canonicalize_buffer(raw, n)
+        self._init_canonical(raw, n, labels, m)
 
-        view = memoryview(raw).cast("I")
-        if validate:
-            for i in range(0, len(view), 2):
-                if view[i] >= n or view[i + 1] >= n:
-                    raise ValueError("edge endpoint is outside the node range")
-
+    def _init_canonical(self, raw: bytes, n: int, labels=None, m=None) -> None:
         self._edges = raw
-        self._view = view
-        self._nodes = nodes
-        self._degrees = degrees
+        self._view = memoryview(raw).cast("I")
+        self._labels = labels
+        self._nodes_cache = None
+        self._degrees = None
         self.n = n
-        self.m = len(raw) // 8
+        self.m = len(raw) // 8 if m is None else m
+
+    @classmethod
+    def _from_canonical(cls, raw: bytes, n: int, labels=None) -> "Graph":
+        """Wrap a buffer already produced by a Rust builder (no re-check)."""
+        graph = cls.__new__(cls)
+        graph._init_canonical(raw, n, labels)
+        return graph
 
     @property
     def edges(self) -> _EdgeView:
@@ -244,17 +144,48 @@ class Graph:
 
     @property
     def nodes(self):
-        """Original label for each internal id (``range(n)`` when identity)."""
-        return self._nodes if self._nodes is not None else range(self.n)
+        """Lazy ``{internal id: original label}`` map, or ``None`` for ids."""
+        if self._labels is None:
+            return None
+        if self._nodes_cache is None:
+            if isinstance(self._labels, Mapping):
+                self._nodes_cache = dict(self._labels)
+            else:
+                self._nodes_cache = {
+                    i: label for i, label in enumerate(self._labels)
+                }
+        return self._nodes_cache
 
     @property
     def degrees(self):
         """Degree per internal id, computed on first access."""
         if self._degrees is None:
-            from . import _dispatch
-
-            self._degrees = _dispatch.select("degrees")(self)
+            self._degrees = _backend.degrees(self)
         return self._degrees
+
+
+def _check_n(n) -> int:
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise TypeError("n must be an integer")
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    return n
+
+
+def _normalize_nodes(nodes, n: int):
+    if nodes is None:
+        return None
+    if isinstance(nodes, Mapping):
+        for key in nodes:
+            if not isinstance(key, int) or isinstance(key, bool) or not 0 <= key < n:
+                raise ValueError("node ids must be integers in 0..n-1")
+        return dict(nodes)
+    if isinstance(nodes, (str, bytes)):
+        raise TypeError("nodes must be a mapping or a sequence of labels")
+    labels = list(nodes)
+    if len(labels) > n:
+        raise ValueError(f"nodes has {len(labels)} labels but n={n}")
+    return labels
 
 
 # ---------------------------------------------------------------------------
@@ -262,140 +193,136 @@ class Graph:
 # ---------------------------------------------------------------------------
 
 
-def from_buffer(raw, n: int, nodes=None, *, validate: bool = False) -> Graph:
-    """Build a graph from an already-normalized flat ``uint32`` edge buffer.
+def from_buffer(raw, n: int, nodes=None) -> Graph:
+    """Build a graph from a flat ``uint32`` edge buffer.
 
-    ``raw`` is interleaved ``u, v`` pairs (``u < v``, no self-loops or
-    duplicates). ``bytes`` input is used without copying; other buffer objects
-    are copied once. Set ``validate=True`` to bounds-check every endpoint.
+    The buffer is interleaved native-endian ``(u, v)`` pairs. It is always
+    bounds-checked and canonicalized: self-loops and duplicates are removed
+    and the result is sorted. ``bytes`` input is used without copying when it
+    is already canonical. ``nodes`` is optional label metadata.
     """
-    return Graph(raw, n, nodes, validate=validate)
-
-
-def from_edge_list(edges, *, deduplicate: bool = True) -> Graph:
-    """Build a graph from an iterable of ``(u, v)`` label pairs.
-
-    Labels are compressed to ``0..n-1``; self-loops are dropped and duplicates
-    removed unless ``deduplicate=False``.
-    """
-    builder = _Builder(deduplicate=deduplicate)
-    for u, v in edges:
-        if not isinstance(u, int) or not isinstance(v, int):
-            raise TypeError("node indices must be integers")
-        builder.add(u, v)
-
-    raw, n, nodes = builder.finish()
-    if not raw:
-        raise ValueError("No valid edges provided")
     return Graph(raw, n, nodes)
+
+
+def from_edge_list(edges, *, n: int | None = None) -> Graph:
+    """Build a graph from a flat iterable of hashable labels.
+
+    ``edges`` must supply an even number of labels, read as consecutive
+    ``(u, v)`` pairs::
+
+        from_edge_list([0, 1, 1, 2, 2, 0])
+
+    Each distinct label gets a condensed internal id (first-seen order).
+    Self-loops are dropped and duplicates are always removed.
+
+    Args:
+        edges: any iterable of hashable objects with an even length.
+        n: declared vertex count. Defaults to the number of distinct labels.
+            When supplied it must be at least that number; any extra vertices
+            are isolated and unlabeled.
+    """
+    if n is not None:
+        n = _check_n(n)
+    raw, found, labels = _backend.build_from_labels(edges, n)
+    return Graph._from_canonical(raw, found, labels)
 
 
 def from_file(
     path,
     *,
     n: int | None = None,
-    labels: str = "auto",
-    deduplicate: bool = False,
-    delimiter: str | None = None,
-    comments: str | None = "#",
+    delimiter: str | bytes | None = None,
+    comments: str | bytes | None = "#",
     progress=None,
 ) -> Graph:
-    """Stream an edge list from disk into compact storage.
+    """Stream a ``u64`` edge list from disk into compact storage.
 
-    This is the bulk fast path: no tuple list and no Python set are built.
-    Files are read in binary mode; ``.gz`` paths are decompressed transparently.
+    Labels are compressed to internal ids in first-seen order. Blank lines and
+    comment lines are skipped. Malformed lines raise ``ValueError`` with their
+    line number. Files are read in binary mode; ``.gz`` paths are decompressed
+    transparently.
 
     Args:
         path: file path; a ``.gz`` suffix selects gzip.
-        n: vertex count. With ``labels="auto"`` this also selects the dense
-            fast path (labels must already be ``0..n-1``). Ignored for
-            ``labels="map"``, where ``n`` is inferred.
-        labels: ``"auto"`` (dense when ``n`` is given, else label compression),
-            ``"dense"`` (skip compression), or ``"map"`` (compress labels).
-        deduplicate: drop duplicate edges (memory-heavy: keeps 64-bit keys).
-        delimiter: field delimiter; whitespace by default.
+        n: declared vertex count. Defaults to the number of distinct labels.
+            When supplied it must be at least that number; any extra vertices
+            are isolated and unlabeled.
+        delimiter: field delimiter; whitespace by default. Extra fields after
+            the first two are ignored.
         comments: lines starting with this prefix are skipped.
         progress: optional ``callable(edges_read, n_hint)`` invoked about every
             million edges and once at the end.
     """
-    if labels not in ("auto", "dense", "map"):
-        raise ValueError("labels must be 'auto', 'dense' or 'map'")
+    if n is not None:
+        n = _check_n(n)
+    if progress is not None and not callable(progress):
+        raise TypeError("progress must be callable or None")
 
     path = str(path)
-    dense = labels == "dense" or (labels == "auto" and n is not None)
-    builder = _Builder(deduplicate=deduplicate, dense=dense, n=n if dense else None)
-
-    prefix = comments.encode() if isinstance(comments, str) else comments
-    delim = delimiter.encode() if isinstance(delimiter, str) else delimiter
+    delim = _encode_optional(delimiter, "delimiter")
+    prefix = _encode_optional(comments, "comments")
+    if delim == b"":
+        raise ValueError("delimiter must not be empty")
     opener = _gzip_open if path.endswith(".gz") else open
 
-    count = 0
     with opener(path, "rb") as fh:
-        for line in fh:
-            stripped = line.strip()
-            if not stripped:
-                continue
-            if prefix and stripped.startswith(prefix):
-                continue
-            parts = stripped.split(delim) if delim is not None else stripped.split()
-            if len(parts) < 2:
-                continue
-            try:
-                u = int(parts[0])
-                v = int(parts[1])
-            except ValueError:
-                continue
+        try:
+            raw, found, labels = _backend.build_from_file(
+                fh, n, delim, prefix, progress
+            )
+        except ValueError as exc:
+            raise ValueError(f"{exc}; file: {path}") from exc
 
-            builder.add(u, v)
-            count += 1
-            if progress is not None and count % 1_000_000 == 0:
-                progress(count, n or 0)
-
-    if progress is not None:
-        progress(count, n or 0)
-
-    raw, inferred_n, nodes = builder.finish()
-    if not dense and n is not None and n != inferred_n:
-        raise ValueError(
-            f"n={n} does not match the {inferred_n} distinct labels in {path}"
-        )
-    if not raw:
-        raise ValueError("No valid edges provided")
-    return Graph(raw, inferred_n, nodes)
+    nodes = _array("Q")
+    nodes.frombytes(labels)
+    return Graph._from_canonical(raw, found, nodes)
 
 
-def from_adj_matrix(matrix) -> Graph:
-    """Build a graph from the strict upper triangle of a square matrix."""
-    n = len(matrix)
-    for row in matrix:
-        if len(row) != n:
-            raise ValueError("adjacency matrix must be square")
+def _encode_optional(value, name: str):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.encode()
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    raise TypeError(f"{name} must be str, bytes or None")
 
-    buf = _new_edge_buffer()
-    append = buf.append
-    for i in range(n):
-        row = matrix[i]
-        for j in range(i + 1, n):
-            if row[j] > 0:
-                append(i)
-                append(j)
 
-    return Graph(buf.tobytes(), n)
+def from_adj_matrix(
+    matrix, *, epsilon: float | None = None, n: int | None = None
+) -> Graph:
+    """Build a graph from the strict upper triangle of a square matrix.
+
+    By default a cell is an edge when it is truthy. With ``epsilon``, a cell is
+    an edge when ``abs(value) > epsilon``; non-numeric or non-finite cells
+    raise ``ValueError``. The diagonal is ignored.
+
+    An empty matrix with ``n`` supplied produces an empty graph with ``n``
+    isolated vertices. For a non-empty matrix, ``n`` must equal its size.
+    """
+    if epsilon is not None and (
+        not isinstance(epsilon, (int, float)) or isinstance(epsilon, bool)
+    ):
+        raise TypeError("epsilon must be a number or None")
+    if n is not None:
+        n = _check_n(n)
+    raw, found = _backend.build_from_adj(matrix, epsilon, n)
+    return Graph._from_canonical(raw, found)
 
 
 def from_networkx(G) -> Graph:
-    """Build a graph from a NetworkX graph, preserving its node labels."""
-    nodes = list(G.nodes)
-    index = {label: internal for internal, label in enumerate(nodes)}
+    """Build a graph from an undirected NetworkX-style graph.
 
-    buf = _new_edge_buffer()
-    append = buf.append
-    for u, v in G.edges:
-        internal_u = index[u]
-        internal_v = index[v]
-        if internal_u > internal_v:
-            internal_u, internal_v = internal_v, internal_u
-        append(internal_u)
-        append(internal_v)
+    Node labels are kept in the input graph's node order. Directed graphs are
+    rejected; parallel edges and self-loops are collapsed into a simple graph.
+    Vertex and edge results are keyed by internal ids; use ``G.nodes`` (a dict)
+    to map them back.
+    """
+    if not hasattr(G, "nodes") or not hasattr(G, "edges"):
+        raise TypeError("from_networkx expects an object with .nodes and .edges")
+    is_directed = getattr(G, "is_directed", None)
+    if callable(is_directed) and is_directed():
+        raise TypeError("from_networkx only accepts undirected graphs")
 
-    return Graph(buf.tobytes(), len(nodes), nodes)
+    raw, n, nodes = _backend.build_from_nodes_edges(G.nodes, G.edges)
+    return Graph._from_canonical(raw, n, nodes)

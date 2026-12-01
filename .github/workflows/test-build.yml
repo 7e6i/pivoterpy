@@ -1,7 +1,6 @@
 # .github/workflows/test-build.yml
 # Manual dry run of the release build: same wheels, same install tests, no
-# upload. Default `maturin build` does not enable the `cuda` Cargo feature, so
-# no nvcc/CUDA is required on the runners (see `build.rs` and `Cargo.toml`).
+# upload.
 
 name: Test Build (No Publish)
 

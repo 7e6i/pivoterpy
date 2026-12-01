@@ -1,17 +1,15 @@
 # pivoterpy/solver.py
 
 from .graph import Graph
-from . import _dispatch
-import sys
+from . import _backend
 
 
 class pivoter:
     """
     The main stateful solver for clique counting.
 
-    It takes a pre-processed `Graph` object, dispatches the workload to the Rust
-    kernel or the Python reference implementation, and stores the resulting
-    topological data.
+    It takes a pre-processed `Graph` object, runs the Rust counting kernel, and
+    stores the resulting topological data.
     """
 
     
@@ -19,7 +17,6 @@ class pivoter:
             self, 
             graph: Graph, 
             resolution: str = "global", 
-            backend: str | None = None,
             procs: int = 1,
             min_k: None | int = None, 
             max_k: None | int = None
@@ -34,15 +31,8 @@ class pivoter:
             resolution (str, optional): The resolution of the clique counts to generate.
                 Must be one of "global" ("g"), "vertex" ("v"), or "edge" ("e").
                 Case-insensitive. Defaults to "global".
-            backend (str, optional): The execution backend. Must be one of "python" ("p")
-                or "rust" ("r"). Case-insensitive. Defaults to None, which uses
-                the PIVOTERPY_BACKEND environment variable when set, otherwise
-                the Rust extension if it is available and the reference
-                implementation otherwise.
-            procs (int, optional): The number of worker threads for the Rust
-                backend. Ignored by the pure-Python backend, which is
-                single-process. Must be an integer greater than or equal to 1.
-                Defaults to 1.
+            procs (int, optional): The number of worker threads.
+                Must be an integer greater than or equal to 1. Defaults to 1.
             min_k (int | None, optional): Minimum clique size to compute. If provided,
                 must be an integer such that `0 <= min_k <= graph.n`. Cliques of size
                 `k < min_k` are not computed. Defaults to None.
@@ -51,24 +41,34 @@ class pivoter:
                 `k > max_k` are not computed. Defaults to None.
 
         Raises:
-            AssertionError: If any input parameters fail validation checks.
+            TypeError: If an argument has the wrong type.
+            ValueError: If an argument is out of range or the resolution is unknown.
+            ImportError: If the compiled Rust extension cannot be imported.
         """
-
-        assert isinstance(graph, Graph), "graph must be a Graph object"
-
-        assert isinstance(resolution, str) and resolution.lower() in ("global", "g", "vertex", "v", "edge", "e"), "resolution must be one of 'g[lobal]', 'v[ertex]', or 'e[dge]'"
-        assert backend is None or isinstance(backend, str), "backend must be 'python', 'rust' or None"
-        assert isinstance(procs, int) and procs >= 1, "procs must be a positive integer"
-        assert min_k is None or (isinstance(min_k, int) and (0 <= min_k <= graph.n)), "ensure 0 <= min_k <= n"
-        assert max_k is None or (isinstance(max_k, int) and (0 <= max_k <= graph.n)), "ensure 0 <= max_k <= n"
- 
-        assert min_k is None or max_k is None or min_k <= max_k, "ensure min_k <= max_k"
-
+        if not isinstance(graph, Graph):
+            raise TypeError("graph must be a Graph object")
+        if not isinstance(resolution, str) or resolution.lower() not in (
+            "global", "g", "vertex", "v", "edge", "e"
+        ):
+            raise ValueError(
+                "resolution must be one of 'g[lobal]', 'v[ertex]', or 'e[dge]'"
+            )
+        if not isinstance(procs, int) or isinstance(procs, bool) or procs < 1:
+            raise ValueError("procs must be a positive integer")
+        if min_k is not None and (
+            not isinstance(min_k, int) or isinstance(min_k, bool) or not 0 <= min_k <= graph.n
+        ):
+            raise ValueError("ensure 0 <= min_k <= n")
+        if max_k is not None and (
+            not isinstance(max_k, int) or isinstance(max_k, bool) or not 0 <= max_k <= graph.n
+        ):
+            raise ValueError("ensure 0 <= max_k <= n")
+        if min_k is not None and max_k is not None and min_k > max_k:
+            raise ValueError("ensure min_k <= max_k")
 
         self.graph = graph
         
         self.resolution = resolution.lower()[0]
-        self.backend = _dispatch.resolve_backend(backend)
         self.procs = procs
         self.min_k = min_k
         self.max_k = max_k
@@ -78,26 +78,17 @@ class pivoter:
         self._vertex_counts = None
         self._edge_counts = None
 
-        try:
-            self._run()
-        except KeyboardInterrupt:
-            # make sure KeyboardInterrupt isn't caught in any of the backends
-            print("\rExecution cancelled by user.")
-            sys.exit(0) 
-        except Exception as e:
-            print(f"\rAn unexpected error occurred: {e}")
-            sys.exit(1)
-           
+        self._run()
 
   
     def _run(self):
         """
-        Executes the clique counting algorithm using the configured backend.
+        Executes the clique counting algorithm.
 
         This method coordinates the execution of the pivoter algorithm by setting up
-        the minimum and maximum clique sizes, running the selected kernel, and
-        retrieving the raw counts. Finally, it derives coarser resolution counts,
-        cleans the data, and remaps vertices and edges.
+        the minimum and maximum clique sizes, running the kernel, and
+        retrieving the raw counts. Finally, it derives coarser resolution counts
+        and cleans the data.
 
         Returns:
             pivoter: Returns the current instance with populated clique counts.
@@ -112,14 +103,18 @@ class pivoter:
             # No nontrivial clique can exist; the trivial rows are injected by
             # _cleanup below.
             raw_data = None
+        elif self.resolution == "g" and self.max_k == 3:
+            # The dedicated triangle kernel is much faster than the SCT for
+            # max_k=3. It only provides the global total, so vertex/edge
+            # resolutions still go through the counting kernel.
+            raw_data = [0, 0, 0, _backend.triangles(self.graph, self.procs)]
         else:
-            raw_data = _dispatch.counts(
+            raw_data = _backend.counts(
                 self.graph,
                 self.resolution,
                 self.procs,
                 self._bumped_min,
                 self._bumped_max,
-                self.backend,
             )
 
         # assign data to correct variable
@@ -129,7 +124,6 @@ class pivoter:
 
         self._coarser_counts()
         self._cleanup()
-        self._remapping()
   
         return self
     
@@ -225,8 +219,7 @@ class pivoter:
                 counts[:] = counts[:tmp_max + 1]
 
             # Sparse by contract: vertices without a single clique of size >= 3
-            # are omitted (the Rust kernel already drops them; this keeps the
-            # reference and derived results identical).
+            # are omitted (the Rust kernel already drops them).
             self._vertex_counts = {
                 v: counts
                 for v, counts in self._vertex_counts.items()
@@ -247,36 +240,6 @@ class pivoter:
                 counts[0:3] = [0, 0, 1]
                 counts[:tmp_min] = [0] * tmp_min
                 counts[:] = counts[:tmp_max + 1]
-
-
-    def _remapping(self):
-        """
-        Translates internal contiguous node IDs back to their original IDs.
-
-        This method updates the `_vertex_counts` and `_edge_counts` dictionaries 
-        so that their keys correspond to the original node IDs (as provided to 
-        the `Graph` constructor) rather than the internal 0-indexed IDs used 
-        during the algorithm's execution. It also normalizes edge tuples.
-        """
-        # Translate Vertex Counts
-        if self.resolution in ('v', 'e') and isinstance(self._vertex_counts, dict):
-            mapped_v_counts = {}
-            for internal_id, counts in self._vertex_counts.items():
-                original_id = self.graph.nodes[internal_id]
-                mapped_v_counts[original_id] = counts
-            self._vertex_counts = mapped_v_counts
-
-        # Translate Edge Counts
-        if self.resolution == 'e' and isinstance(self._edge_counts, dict):
-            mapped_e_counts = {}
-            for (internal_u, internal_v), counts in self._edge_counts.items():
-                original_u = self.graph.nodes[internal_u]
-                original_v = self.graph.nodes[internal_v]
-                
-                # Ensure the original edge is properly ordered
-                norm_e = (original_u, original_v) if original_u < original_v else (original_v, original_u)
-                mapped_e_counts[norm_e] = counts
-            self._edge_counts = mapped_e_counts
 
 
 #  ██████  ██       ██████  ██████   █████  ██      

@@ -1,4 +1,4 @@
-# pivoterpy/reference/counts.py
+# pivoterpy/_reference/counts.py
 
 from math import comb
 from collections import defaultdict
@@ -41,11 +41,12 @@ class SCTnode_chn:
 
 class ReferenceKernel:
     """
-    The pure Python execution backend for the Pivoter algorithm.
+    The pure-Python reference implementation of the Pivoter algorithm.
     
     This class handles the core logic of graph degeneracy ordering, 
     Succinct Clique Tree (SCT) exploration, and exact clique counting in a
-    single process. It is the reference implementation used for verification.
+    single process. It is used to verify the Rust kernels and is not part of
+    the public API.
     """
 
     def __init__(self, G, resolution, min_k, max_k):
