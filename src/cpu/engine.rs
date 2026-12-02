@@ -31,6 +31,16 @@ pub const VERBOSE_ENV: &str = "PIVOTERPY_VERBOSE";
 /// How often level-2 progress is printed.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How long the main thread waits between signal/progress polls. The GIL is
+/// released while waiting so other Python threads keep running.
+const WAIT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How many SCT nodes run between cancellation checks.
+const CANCEL_STRIDE: usize = 1024;
+
+/// How many candidates run between cancellation checks inside one SCT node.
+const INNER_CANCEL_STRIDE: usize = 256;
+
 /// Read the diagnostics level for this call.
 ///
 /// Called once per entry point, so the environment is not touched inside the
@@ -142,16 +152,19 @@ pub fn truncate_and_nonzero(counts: &mut Vec<BigUint>) -> bool {
 }
 
 /// A node in the forward (degeneracy) neighborhood mapped to a local bitset index.
-fn build_local_nbhds(cands: &[u32], full: &Csr) -> Vec<FixedBitSet> {
+fn build_local_nbhds(cands: &[u32], full: &Csr, cancel: &AtomicBool) -> Option<Vec<FixedBitSet>> {
     let mut local = vec![FixedBitSet::with_capacity(cands.len()); cands.len()];
     for (local_u, &global_u) in cands.iter().enumerate() {
+        if local_u % INNER_CANCEL_STRIDE == 0 && cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         for &global_w in full.neighbors(global_u as usize) {
             if let Ok(local_w) = cands.binary_search(&global_w) {
                 local[local_u].insert(local_w);
             }
         }
     }
-    local
+    Some(local)
 }
 
 /// Run one resolution to completion.
@@ -177,7 +190,8 @@ pub fn run<R: Resolution>(
     }
 
     let t_setup = Instant::now();
-    let (nbhds, valid_roots, effective_max_k, stats) = setup_graph(raw, n, min_k, max_k)?;
+    let (nbhds, valid_roots, effective_max_k, stats) =
+        setup_graph(raw, n, min_k, max_k, &mut || py.check_signals())?;
     let setup_s = t_setup.elapsed().as_secs_f64();
     let v_prime = valid_roots.len();
 
@@ -215,14 +229,16 @@ pub fn run<R: Resolution>(
     let (tx, rx) = mpsc::channel();
 
     let search_start = Instant::now();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(procs)
             .build()
             .unwrap();
 
         let acc = pool.install(|| {
-            let ncr = precompute_ncr(max_p, effective_max_k);
+            let Some(ncr) = precompute_ncr(max_p, effective_max_k, &cancel_worker) else {
+                return R::empty_acc(effective_max_k);
+            };
 
             // Roots are numbered in degeneracy-rank order: low ids have the
             // largest forward neighborhoods, so ascending order starts the
@@ -238,7 +254,10 @@ pub fn run<R: Resolution>(
                     let row = nbhds.neighbors(new_v);
                     let cands = &row[fwd_start[new_v]..];
                     if 1 + cands.len() >= min_k {
-                        let local_nbhds = build_local_nbhds(cands, &nbhds);
+                        let Some(local_nbhds) = build_local_nbhds(cands, &nbhds, &cancel_worker)
+                        else {
+                            return acc;
+                        };
                         let mut label = FixedBitSet::with_capacity(cands.len());
                         label.insert_range(..);
 
@@ -286,8 +305,26 @@ pub fn run<R: Resolution>(
 
     let mut last_report = Instant::now();
     let acc = loop {
+        match rx.try_recv() {
+            Ok(acc) => break acc,
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let _ = handle.join();
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                    "Rust worker thread crashed.",
+                ));
+            }
+        }
+
+        // Release the GIL while waiting so other Python threads can run. A
+        // pending SIGINT is picked up by check_signals as soon as we reattach.
+        py.detach(|| std::thread::sleep(WAIT_INTERVAL));
+
         if let Err(e) = py.check_signals() {
             cancel.store(true, Ordering::Relaxed);
+            // Do not surface the interrupt until every worker has stopped, so
+            // a retry cannot pile a second pool on top of this one.
+            let _ = handle.join();
             return Err(e);
         }
 
@@ -295,17 +332,11 @@ pub fn run<R: Resolution>(
             report_progress(&progress, v_prime, total_work, search_start);
             last_report = Instant::now();
         }
-
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(acc) => break acc,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                    "Rust worker thread crashed.",
-                ));
-            }
-        }
     };
+
+    // The worker sends its accumulator just before returning, so this join is
+    // effectively immediate, but it guarantees the pool is gone.
+    let _ = handle.join();
     let search_s = search_start.elapsed().as_secs_f64();
 
     if verbose >= 1 {
@@ -393,7 +424,7 @@ fn branch<R: Resolution>(
 
     while let Some(node) = stack.pop() {
         iteration = iteration.wrapping_add(1);
-        if iteration & 1023 == 0 && cancel.load(Ordering::Relaxed) {
+        if iteration % CANCEL_STRIDE == 0 && cancel.load(Ordering::Relaxed) {
             return;
         }
 
@@ -431,7 +462,12 @@ fn branch<R: Resolution>(
 
         let mut pivot = 0;
         let mut max_degree = 0;
+        let mut visited = 0usize;
         for w in label.ones() {
+            visited += 1;
+            if visited % INNER_CANCEL_STRIDE == 0 && cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let mut isect = label.clone();
             isect.intersect_with(&local_nbhds[w]);
             let deg = isect.count_ones(..);
@@ -469,7 +505,12 @@ fn branch<R: Resolution>(
 
             let mut excluded_holds = FixedBitSet::with_capacity(label.len());
 
+            let mut visited = 0usize;
             for w in h_cands.ones() {
+                visited += 1;
+                if visited % INNER_CANCEL_STRIDE == 0 && cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 let mut h_label = label.clone();
                 h_label.intersect_with(&local_nbhds[w]);
                 h_label.difference_with(&excluded_holds);

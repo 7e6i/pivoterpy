@@ -29,7 +29,7 @@ pub fn degrees<'py>(
     raw: &Bound<'_, PyBytes>,
     n: usize,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let (_, degrees) = count_degrees(raw.as_bytes(), n)?;
+    let (_, degrees) = count_degrees(raw.as_bytes(), n, &mut || py.check_signals())?;
     Ok(pack_u32s(py, &degrees))
 }
 
@@ -43,8 +43,10 @@ pub fn degeneracy<'py>(
     raw: &Bound<'_, PyBytes>,
     n: usize,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, usize)> {
-    let (offsets, nbrs, degrees) = build_adjacency(raw.as_bytes(), n)?;
-    let (order, cores, degeneracy) = degeneracy_order(n, &offsets, &nbrs, &degrees);
+    let (offsets, nbrs, degrees) =
+        build_adjacency(raw.as_bytes(), n, &mut || py.check_signals())?;
+    let (order, cores, degeneracy) =
+        degeneracy_order(n, &offsets, &nbrs, &degrees, &mut || py.check_signals())?;
 
     let order: Vec<u32> = order.into_iter().map(|v| v as u32).collect();
     let cores: Vec<u32> = cores.into_iter().map(|v| v as u32).collect();
@@ -83,13 +85,15 @@ fn intersection_count(a: &[u32], b: &[u32]) -> u64 {
 /// `u128` before being converted to `BigUint`.
 #[pyfunction]
 pub fn triangles(
-    _py: Python<'_>,
+    py: Python<'_>,
     raw: &Bound<'_, PyBytes>,
     n: usize,
     procs: usize,
 ) -> PyResult<BigUint> {
-    let (offsets, nbrs, degrees) = build_adjacency(raw.as_bytes(), n)?;
-    let (order, _core_numbers, _degeneracy) = degeneracy_order(n, &offsets, &nbrs, &degrees);
+    let (offsets, nbrs, degrees) =
+        build_adjacency(raw.as_bytes(), n, &mut || py.check_signals())?;
+    let (order, _core_numbers, _degeneracy) =
+        degeneracy_order(n, &offsets, &nbrs, &degrees, &mut || py.check_signals())?;
 
     let mut rank = vec![0u32; n];
     for (position, &v) in order.iter().enumerate() {
