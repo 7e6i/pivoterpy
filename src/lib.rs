@@ -10,7 +10,7 @@ mod graph_build;
 
 use cpu::{count_edge, count_global, count_vertex, degeneracy, degrees, triangles};
 use graph_build::{
-    build_from_adj, build_from_file, build_from_labels, build_from_nodes_edges,
+    build_from_adj, build_from_file, build_from_labels, build_from_nodes_edges, build_from_pairs,
     canonicalize_buffer, canonicalize_pairs,
 };
 
@@ -33,6 +33,7 @@ fn pivoter_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Graph construction (private helpers used by pivoterpy.graph)
     m.add_function(wrap_pyfunction!(build_from_file, m)?)?;
     m.add_function(wrap_pyfunction!(build_from_labels, m)?)?;
+    m.add_function(wrap_pyfunction!(build_from_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(build_from_adj, m)?)?;
     m.add_function(wrap_pyfunction!(build_from_nodes_edges, m)?)?;
     m.add_function(wrap_pyfunction!(canonicalize_buffer, m)?)?;

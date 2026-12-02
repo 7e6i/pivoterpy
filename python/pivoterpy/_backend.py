@@ -17,6 +17,7 @@ __all__ = [
     "triangles",
     "build_from_file",
     "build_from_labels",
+    "build_from_pairs",
     "build_from_adj",
     "build_from_nodes_edges",
     "canonicalize_buffer",
@@ -96,6 +97,11 @@ def build_from_file(reader, n, delimiter, comments, progress):
 def build_from_labels(labels, n):
     """Compress a flat iterable of hashable labels into a canonical buffer."""
     return extension().build_from_labels(labels, n)
+
+
+def build_from_pairs(edges, n):
+    """Compress an iterable of (u, v) label pairs into a canonical buffer."""
+    return extension().build_from_pairs(edges, n)
 
 
 def build_from_adj(matrix, epsilon, n):

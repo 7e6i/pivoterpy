@@ -92,6 +92,36 @@ fn intern_py<'py>(
     Ok(id)
 }
 
+fn finish_label_build<'py>(
+    py: Python<'py>,
+    n: Option<usize>,
+    found: usize,
+    mut keys: Vec<u64>,
+    nodes: Bound<'py, PyList>,
+) -> PyResult<(Bound<'py, PyBytes>, usize, Bound<'py, PyList>)> {
+    let n_out = match n {
+        Some(expected) => {
+            check_n(expected)?;
+            if expected < found {
+                return Err(invalid(format!(
+                    "n={expected} is smaller than the {found} distinct labels"
+                )));
+            }
+            expected
+        }
+        None => {
+            if found == 0 && keys.is_empty() {
+                return Err(invalid(
+                    "edge list is empty; pass n=0 to build an empty graph",
+                ));
+            }
+            found
+        }
+    };
+    let (raw, _) = keys_to_bytes(py, &mut keys);
+    Ok((raw, n_out, nodes))
+}
+
 /// Build a graph from a flat iterable of hashable labels.
 ///
 /// The iterable is consumed two labels at a time. Labels are compressed to
@@ -127,29 +157,45 @@ pub fn build_from_labels<'py>(
         pos += 2;
     }
 
-    let found = next_id as usize;
-    let n_out = match n {
-        Some(expected) => {
-            check_n(expected)?;
-            if expected < found {
-                return Err(invalid(format!(
-                    "n={expected} is smaller than the {found} distinct labels in the edge list"
-                )));
-            }
-            expected
-        }
-        None => {
-            if found == 0 && keys.is_empty() {
-                return Err(invalid(
-                    "edge list is empty; pass n=0 to build an empty graph",
-                ));
-            }
-            found
-        }
-    };
+    finish_label_build(py, n, next_id as usize, keys, nodes)
+}
 
-    let (raw, _) = keys_to_bytes(py, &mut keys);
-    Ok((raw, n_out, nodes))
+/// Build a graph from an iterable of `(u, v)` label pairs.
+#[pyfunction]
+pub fn build_from_pairs<'py>(
+    py: Python<'py>,
+    edges: &Bound<'py, PyAny>,
+    n: Option<usize>,
+) -> PyResult<(Bound<'py, PyBytes>, usize, Bound<'py, PyList>)> {
+    let map = PyDict::new(py);
+    let nodes = PyList::empty(py);
+    let mut next_id = 0u32;
+    let mut keys: Vec<u64> = Vec::new();
+
+    for (index, edge) in edges.try_iter()?.enumerate() {
+        let edge = edge?;
+        let width = edge.len().map_err(|_| {
+            PyTypeError::new_err(format!("edge {index} must be a two-element pair"))
+        })?;
+        if width != 2 {
+            return Err(invalid(format!(
+                "edge {index} must have exactly two endpoints, got {width}"
+            )));
+        }
+        let u = edge
+            .get_item(0)
+            .map_err(|_| PyTypeError::new_err(format!("edge {index} must be indexable")))?;
+        let v = edge
+            .get_item(1)
+            .map_err(|_| PyTypeError::new_err(format!("edge {index} must be indexable")))?;
+        let iu = intern_py(&map, &nodes, &mut next_id, &u, index)?;
+        let iv = intern_py(&map, &nodes, &mut next_id, &v, index)?;
+        if let Some(key) = normalized_key(iu, iv) {
+            keys.push(key);
+        }
+    }
+
+    finish_label_build(py, n, next_id as usize, keys, nodes)
 }
 
 // ███████ ██ ██      ███████     ██████  ███████  █████  ██████

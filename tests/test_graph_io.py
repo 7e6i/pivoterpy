@@ -108,6 +108,36 @@ def test_edge_list_accepts_generators():
     assert G.n == 3 and G.m == 3
 
 
+def test_edge_pairs_maps_labels():
+    G = pvt.graph.from_edge_pairs([("a", "b"), ("b", "c")], n=4)
+    assert G.n == 4
+    assert G.m == 2
+    assert G.nodes == {0: "a", 1: "b", 2: "c"}
+    assert list(G.edges) == [(0, 1), (1, 2)]
+
+
+def test_edge_pairs_drops_self_loops_and_duplicates():
+    G = pvt.graph.from_edge_pairs([(1, 1), (1, 2), (2, 1), (1, 2)])
+    assert G.n == 2 and G.m == 1
+    assert list(G.edges) == [(0, 1)]
+
+
+def test_edge_pairs_rejects_malformed_edges():
+    with pytest.raises(ValueError):
+        pvt.graph.from_edge_pairs([(0, 1, 2)])
+    with pytest.raises(ValueError):
+        pvt.graph.from_edge_pairs([(0,)])
+    with pytest.raises(TypeError):
+        pvt.graph.from_edge_pairs([iter((0, 1))])
+
+
+def test_flat_edge_list_still_treats_tuples_as_labels():
+    G = pvt.graph.from_edge_list([("a", 1), ("b", 2)])
+    assert G.n == 2
+    assert G.m == 1
+    assert G.nodes == {0: ("a", 1), 1: ("b", 2)}
+
+
 # --------------------------------------------------------------- from_file
 
 

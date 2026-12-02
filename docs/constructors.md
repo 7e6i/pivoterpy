@@ -7,12 +7,6 @@ Every constructor returns a **simple undirected graph**:
 - the stored edge buffer is sorted canonically (`u < v`);
 - vertex ids are `0..n-1`.
 
-There are no `validate`, `deduplicate`, or `dense` flags. A graph either satisfies
-the contract or the constructor raises.
-
-The per-edge work (parsing, label interning, normalization, deduplication,
-bounds checks) happens in Rust. Python only opens files and wraps results.
-
 Graph/result API details and persistence are in [Usage](usage.md).
 
 ---
@@ -92,6 +86,22 @@ Assumptions and errors:
 - An empty input is an error unless `n` is supplied (`n=0` gives an empty graph;
   `n=100` gives 100 isolated vertices).
 - Input iterables are consumed once; generators are supported.
+
+`G.nodes` is a `dict` mapping internal ids to the original label objects.
+
+### `from_edge_pairs(edges, *, n=None)`
+
+```python
+G = pvt.graph.from_edge_pairs([(0, 1), (1, 2), (2, 0)])
+G = pvt.graph.from_edge_pairs([("a", "b"), ("b", "c")], n=100)
+```
+
+Same semantics as `from_edge_list`, but each element is a two-element sequence
+instead of a flat sequence of labels. Use this when your input is already an
+edge list such as NetworkX `.edges`/SNAP-style pairs.
+
+Tuple labels remain valid in the flat API: in `from_edge_list`, a tuple is a
+single label, not an edge.
 
 `G.nodes` is a `dict` mapping internal ids to the original label objects.
 

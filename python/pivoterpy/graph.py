@@ -11,6 +11,7 @@ at package level::
     import pivoterpy as pvt
     G = pvt.graph.from_file("edges.txt")
     G = pvt.graph.from_edge_list([0, 1, 1, 2])
+    G = pvt.graph.from_edge_pairs([(0, 1), (1, 2)])
     G = pvt.graph.from_adj_matrix(matrix, epsilon=1e-9)
     G = pvt.graph.from_buffer(raw, n)
 
@@ -255,6 +256,29 @@ def from_edge_list(edges, *, n: int | None = None) -> Graph:
     if n is not None:
         n = _check_n(n)
     raw, found, labels = _backend.build_from_labels(edges, n)
+    return Graph._from_canonical(raw, found, labels)
+
+
+def from_edge_pairs(edges, *, n: int | None = None) -> Graph:
+    """Build a graph from an iterable of two-element ``(u, v)`` pairs.
+
+    Example::
+
+        from_edge_pairs([(0, 1), (1, 2), (2, 0)])
+
+    Labels may be any hashable objects. Each distinct label gets a condensed
+    internal id (first-seen order); self-loops are dropped and duplicates are
+    always removed.
+
+    Args:
+        edges: iterable of exactly-two-element sequences.
+        n: declared vertex count. Defaults to the number of distinct labels.
+            When supplied it must be at least that number; any extra vertices
+            are isolated and unlabeled.
+    """
+    if n is not None:
+        n = _check_n(n)
+    raw, found, labels = _backend.build_from_pairs(edges, n)
     return Graph._from_canonical(raw, found, labels)
 
 
