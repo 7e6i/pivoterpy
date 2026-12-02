@@ -148,18 +148,6 @@ class Graph:
     def __repr__(self) -> str:
         return f"<Graph n={self.n} m={self.m}>"
 
-    def number_of_nodes(self) -> int:
-        """Number of vertices (NetworkX-compatible alias for ``n``)."""
-        return self.n
-
-    def number_of_edges(self) -> int:
-        """Number of edges (NetworkX-compatible alias for ``m``)."""
-        return self.m
-
-    def is_directed(self) -> bool:
-        """This graph type is always undirected."""
-        return False
-
     def label(self, internal_id: int):
         """Original label for ``internal_id``, or the id itself when unlabeled."""
         if not 0 <= internal_id < self.n:

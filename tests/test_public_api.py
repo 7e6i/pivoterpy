@@ -11,11 +11,11 @@ def test_public_surface_is_rust_only():
     assert pvt.__all__ == [
         "pivoter",
         "PivoterResult",
-        "load_result",
         "graph",
         "algorithms",
     ]
     assert not hasattr(pvt, "reference")
+    assert not hasattr(pvt, "load_result")
     assert "backend" not in inspect.signature(pvt.pivoter).parameters
 
 

@@ -47,13 +47,9 @@ them.
 | Method | Meaning |
 |---|---|
 | `len(G)` | Same as `G.n`. |
-| `G.number_of_nodes()` | NetworkX-style alias for `G.n`. |
-| `G.number_of_edges()` | NetworkX-style alias for `G.m`. |
-| `G.is_directed()` | Always `False`. |
 | `G.label(v)` | Original label for internal id `v`, or `v` if unlabeled. |
 | `G.to_edge_list()` | Flat list of original labels, two per edge. |
 | `G.to_edge_pairs()` | List of `(label_u, label_v)` tuples. |
-| `G.degrees` | Degree per internal id. |
 | `repr(G)` | `"<Graph n=..., m=...>"`. |
 
 Examples:
@@ -73,17 +69,6 @@ list(G.edges)             # [(0, 1), (1, 2)]
 `G.edges` is intentionally internal-id based because every algorithm result is
 also internal-id based. Use `G.to_edge_pairs()` or `G.nodes` when you need the
 original labels.
-
-### Serializing a graph
-
-There is no graph file format yet. For JSON-safe labels:
-
-```python
-G2 = pvt.graph.from_edge_list(G.to_edge_list(), n=G.n)
-```
-
-`G.edge_bytes()` is a binary buffer tied to the native `uint32` layout; treat it
-as a performance primitive, not a portable file format.
 
 ---
 
@@ -155,13 +140,6 @@ size `>= 3` are omitted.
 | Method | Meaning |
 |---|---|
 | `P.label(v)` | Original label for an internal id, or the id if unlabeled. |
-| `P.vertex_counts_by_label()` | `vertex_counts` keyed by original labels. |
-| `P.edge_counts_by_label()` | `edge_counts` keyed by original endpoint labels. |
-| `P.summary()` | Multi-line human-readable summary. |
-| `P.to_dict()` | Plain Python dictionary of the result. |
-| `P.save(path, ...)` | Save the result atomically. |
-| `PivoterResult.load(path)` | Load a saved result. |
-| `pvt.load_result(path)` | Module-level loader for `P.save(path)`. |
 
 Example:
 
@@ -173,86 +151,17 @@ P.global_counts                 # [1, 5, 3, 1]
 P.global_ec                     # 3
 P.vertex_counts                 # {0: [...], 1: [...], 2: [...]}
 P.labels                        # {0: 'a', 1: 'b', 2: 'c'}
-P.vertex_counts_by_label()      # {'a': [...], ...}
-P.summary()
 ```
 
 ### Local results and labels
 
-Vertex and edge keys are internal ids. Use `P.labels` or the `*_by_label`
-helpers to get the original objects:
+Vertex and edge keys are internal ids. Use `P.labels` to get the original
+objects:
 
 ```python
 for internal_id, counts in P.vertex_counts.items():
     print(P.labels[internal_id], counts)
-
-# or
-for label, counts in P.vertex_counts_by_label().items():
-    print(label, counts)
 ```
 
 Unlabeled isolated vertices from an `n=` override do not appear in local
 results because they have no cliques.
-
----
-
-## Saving and loading results
-
-```python
-P.save("result.json")       # human-readable JSON
-Q = pvt.load_result("result.json")
-
-P.save("result.json.gz")    # gzip-compressed JSON
-Q = pvt.load_result("result.json.gz")
-```
-
-`save` is atomic: it writes a temporary file and renames it into place.
-
-### JSON limitations
-
-JSON can store the counts and run metadata, but **labels must be JSON scalars**
-(`None`, `bool`, `int`, `float`, `str`). If labels are tuples, custom objects,
-etc., JSON saving raises `ValueError`. Use pickle for those:
-
-```python
-P.save("result.pkl")        # pickle; only load files you trust
-Q = pvt.load_result("result.pkl")
-```
-
-You can also omit labels:
-
-```python
-P.save("result.json", include_labels=False)
-```
-
-The counts and `P.n`/`P.m` are still saved; `Q.labels` is then `None`.
-
-### JSON schema
-
-```json
-{
-  "format": "pivoterpy.result",
-  "format_version": 1,
-  "package_version": "2.1.1",
-  "resolution": "vertex",
-  "n": 100,
-  "m": 2,
-  "min_k": null,
-  "max_k": null,
-  "procs": 8,
-  "labels": {"0": 10, "1": 20},
-  "global_counts": [1, 100, 2],
-  "vertex_counts": {"0": [1, 1, 2], "1": [1, 1, 1]},
-  "edge_counts": [{"u": 0, "v": 1, "counts": [0, 0, 1]}]
-}
-```
-
-Vertex/edge keys are serialized as strings/entries and converted back to
-integers on load. `format_version` is checked; unsupported versions raise
-`ValueError`.
-
-### Pickle
-
-Pickle preserves arbitrary labels and is the full-fidelity option. It is not
-safe for untrusted files, and files may not survive Python/class changes. Use
-JSON when you need a stable interchange format.
