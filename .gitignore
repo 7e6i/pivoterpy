@@ -11,6 +11,5 @@ target/
 **.edges
 
 stress/data/
-stress/results/
 
 .continue/
