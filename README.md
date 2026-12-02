@@ -49,7 +49,7 @@ P = pvt.pivoter(G)  # resolution="global" by default
 print(P.global_counts)
 ```
 
-Use `resolution="vertex"` or `"edge"` for local counts, and `procs=N` for parallelism. Constructor rules live in [`docs/constructors.md`](docs/constructors.md); the full graph/result API is in [`docs/usage.md`](docs/usage.md).
+Use `resolution="vertex"` or `"edge"` for local counts, and `procs=N` for parallelism. Constructor rules live in [`docs/constructors.md`](docs/constructors.md); the full graph/result API is in [`docs/usage.md`](docs/usage.md); local development setup is in [`docs/develop.md`](docs/develop.md).
 
 ---
 
