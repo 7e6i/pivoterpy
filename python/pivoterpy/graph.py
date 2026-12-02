@@ -23,6 +23,8 @@ duplicate edges are removed, and the edge buffer is sorted. See
 from array import array as _array
 from collections.abc import Mapping, Sequence
 from gzip import open as _gzip_open
+import math
+import os
 
 from . import _backend
 
@@ -381,3 +383,33 @@ def from_networkx(G) -> Graph:
 
     raw, n, nodes = _backend.build_from_nodes_edges(G.nodes, G.edges)
     return Graph._from_canonical(raw, n, nodes)
+
+
+def erdos_renyi(n: int, p: float, seed: int | None = None) -> Graph:
+    """Generate an Erdos-Renyi ``G(n, p)`` graph.
+
+    Every possible pair of vertices is present independently with probability
+    ``p``. Vertices use identity ids ``0..n-1``; ``G.nodes`` is ``None``.
+
+    Args:
+        n: number of vertices.
+        p: edge probability in ``[0, 1]``.
+        seed: optional integer seed. ``None`` uses OS entropy. The exact edge
+            stream is reproducible for a given package version.
+    """
+    n = _check_n(n)
+    if isinstance(p, bool) or not isinstance(p, (int, float)):
+        raise TypeError("p must be a number")
+    p = float(p)
+    if not math.isfinite(p) or not 0.0 <= p <= 1.0:
+        raise ValueError("p must be a finite probability in [0, 1]")
+
+    if seed is None:
+        seed = int.from_bytes(os.urandom(8), "little")
+    elif isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError("seed must be an integer or None")
+    elif not 0 <= seed < 2**64:
+        raise ValueError("seed must fit in an unsigned 64-bit integer")
+
+    raw, found = _backend.erdos_renyi(n, p, seed)
+    return Graph._from_canonical(raw, found)

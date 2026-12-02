@@ -11,7 +11,7 @@ mod graph_build;
 use cpu::{count_edge, count_global, count_vertex, degeneracy, degrees, triangles};
 use graph_build::{
     build_from_adj, build_from_file, build_from_labels, build_from_nodes_edges, build_from_pairs,
-    canonicalize_buffer, canonicalize_pairs,
+    canonicalize_buffer, canonicalize_pairs, erdos_renyi,
 };
 
 /// Initializes the `pivoter_rust` Python module.
@@ -36,6 +36,7 @@ fn pivoter_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_from_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(build_from_adj, m)?)?;
     m.add_function(wrap_pyfunction!(build_from_nodes_edges, m)?)?;
+    m.add_function(wrap_pyfunction!(erdos_renyi, m)?)?;
     m.add_function(wrap_pyfunction!(canonicalize_buffer, m)?)?;
     m.add_function(wrap_pyfunction!(canonicalize_pairs, m)?)?;
 

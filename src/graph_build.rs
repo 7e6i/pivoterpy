@@ -636,3 +636,94 @@ pub fn canonicalize_pairs<'py>(
     let (raw, m) = keys_to_bytes(py, &mut keys);
     Ok((raw, m))
 }
+
+/// Small deterministic PRNG for graph generation.
+///
+/// SplitMix64 is more than enough for Bernoulli edge samples and keeps the
+/// generated graph reproducible without adding another dependency.
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in [0, 1).
+    fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
+    }
+}
+
+fn push_edge(buf: &mut Vec<u8>, u: u32, v: u32) {
+    buf.extend_from_slice(&u.to_ne_bytes());
+    buf.extend_from_slice(&v.to_ne_bytes());
+}
+
+/// Generate an Erdos-Renyi G(n, p) graph.
+///
+/// Edges are sampled by geometric skipping over the `n(n-1)/2` possible pairs,
+/// so sparse graphs are generated in O(n + m) rather than O(n^2). The output is
+/// sorted and duplicate-free.
+#[pyfunction]
+pub fn erdos_renyi<'py>(
+    py: Python<'py>,
+    n: usize,
+    p: f64,
+    seed: u64,
+) -> PyResult<(Bound<'py, PyBytes>, usize)> {
+    check_n(n)?;
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+        return Err(invalid("p must be a finite probability in [0, 1]"));
+    }
+
+    let mut buf = Vec::new();
+    if n > 1 && p > 0.0 {
+        if p >= 1.0 {
+            for u in 0..n {
+                for v in (u + 1)..n {
+                    push_edge(&mut buf, u as u32, v as u32);
+                }
+            }
+        } else {
+            let mut rng = SplitMix64::new(seed);
+            let total = (n as u128) * ((n - 1) as u128) / 2;
+            let log_miss = (1.0 - p).ln();
+            let mut index: u128 = 0;
+            let mut row_start: u128 = 0;
+            let mut row_vertex: u32 = 0;
+            let mut row_len: u128 = (n - 1) as u128;
+
+            while index < total {
+                // Number of non-edges before the next edge. next_f64 is in
+                // [0, 1); 1 - u is in (0, 1], so ln is finite.
+                let gap = ((1.0 - rng.next_f64()).ln() / log_miss).floor();
+                let gap = if gap.is_finite() { gap as u128 } else { total };
+                if gap >= total - index {
+                    break;
+                }
+                index += gap;
+
+                while index >= row_start + row_len {
+                    row_start += row_len;
+                    row_vertex += 1;
+                    row_len -= 1;
+                }
+                let v = row_vertex + 1 + (index - row_start) as u32;
+                push_edge(&mut buf, row_vertex, v);
+                index += 1;
+            }
+        }
+    }
+
+    Ok((PyBytes::new(py, &buf), n))
+}

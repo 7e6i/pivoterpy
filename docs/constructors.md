@@ -107,6 +107,27 @@ single label, not an edge.
 
 ---
 
+## `erdos_renyi(n, p, seed=None)`
+
+```python
+G = pvt.graph.erdos_renyi(1_000, 0.01, seed=42)
+```
+
+Generates an Erdos-Renyi `G(n, p)` graph: every pair of distinct vertices is
+present independently with probability `p`.
+
+- `n` is the exact vertex count; labels are identity ids `0..n-1`, so
+  `G.nodes is None`.
+- `p` must be finite and in `[0, 1]`.
+- `seed=None` uses OS entropy; an integer seed makes the edge stream
+  reproducible for a given package version.
+- `p=0` returns `n` isolated vertices; `p=1` returns the complete graph.
+- Generation is sparse-aware: time is roughly `O(n + m)`, not `O(n^2)`.
+
+`G.m == 0` is valid; the graph still has `n` vertices.
+
+---
+
 ## `from_file(path, *, n=None, delimiter=None, comments="#", progress=None)`
 
 ```python

@@ -20,6 +20,7 @@ __all__ = [
     "build_from_pairs",
     "build_from_adj",
     "build_from_nodes_edges",
+    "erdos_renyi",
     "canonicalize_buffer",
     "canonicalize_pairs",
 ]
@@ -112,6 +113,11 @@ def build_from_adj(matrix, epsilon, n):
 def build_from_nodes_edges(nodes, edges):
     """Build a graph from NetworkX-style node and edge iterables."""
     return extension().build_from_nodes_edges(nodes, edges)
+
+
+def erdos_renyi(n, p, seed):
+    """Generate a G(n, p) edge buffer in Rust."""
+    return extension().erdos_renyi(n, p, seed)
 
 
 def canonicalize_buffer(raw, n):

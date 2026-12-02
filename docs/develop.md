@@ -77,7 +77,7 @@ extension after Rust changes before judging test failures.
 ## Speedtests
 
 The stress/speed harness is `stress/run_stress.py`. Datasets are not committed;
-see [stress/stress.md](../stress/stress.md) for SNAP download links and expected
+see [docs/stress.md](../docs/stress.md) for SNAP download links and expected
 graph sizes.
 
 Put the files in `stress/data/`, for example:
