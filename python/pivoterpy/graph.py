@@ -25,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from gzip import open as _gzip_open
 import math
 import os
+from time import perf_counter
 
 from . import _backend
 
@@ -75,9 +76,20 @@ class Graph:
             the labels are the ids (adjacency matrices, buffers). For mapped
             inputs with ``n`` larger than the observed labels, only observed
             ids appear. Built lazily on first access.
+        construction_time: seconds spent in the constructor, or ``None`` when
+            it was not measured.
     """
 
-    __slots__ = ("_edges", "_view", "_labels", "_nodes_cache", "_degrees", "n", "m")
+    __slots__ = (
+        "_edges",
+        "_view",
+        "_labels",
+        "_nodes_cache",
+        "_degrees",
+        "_construction_time",
+        "n",
+        "m",
+    )
 
     def __init__(self, edges, n: int, nodes=None):
         """Create a graph from an edge buffer or iterable of internal pairs.
@@ -97,6 +109,7 @@ class Graph:
         sequence indexed by internal id. ``len(G.nodes)`` may be smaller than
         ``n`` when higher ids are isolated and unlabeled.
         """
+        start = perf_counter()
         n = _check_n(n)
         labels = _normalize_nodes(nodes, n)
 
@@ -110,7 +123,9 @@ class Graph:
             raise TypeError("edge buffers must use array('I')")
         elif hasattr(edges, "__iter__"):
             raw, _ = _backend.canonicalize_pairs(edges, n)
-            self._init_canonical(raw, n, labels)
+            self._init_canonical(
+                raw, n, labels, duration=perf_counter() - start
+            )
             return
         else:
             raise TypeError(
@@ -118,22 +133,29 @@ class Graph:
             )
 
         raw, m = _backend.canonicalize_buffer(raw, n)
-        self._init_canonical(raw, n, labels, m)
+        self._init_canonical(
+            raw, n, labels, m, duration=perf_counter() - start
+        )
 
-    def _init_canonical(self, raw: bytes, n: int, labels=None, m=None) -> None:
+    def _init_canonical(
+        self, raw: bytes, n: int, labels=None, m=None, duration=None
+    ) -> None:
         self._edges = raw
         self._view = memoryview(raw).cast("I")
         self._labels = labels
         self._nodes_cache = None
         self._degrees = None
+        self._construction_time = duration
         self.n = n
         self.m = len(raw) // 8 if m is None else m
 
     @classmethod
-    def _from_canonical(cls, raw: bytes, n: int, labels=None) -> "Graph":
+    def _from_canonical(
+        cls, raw: bytes, n: int, labels=None, duration=None
+    ) -> "Graph":
         """Wrap a buffer already produced by a Rust builder (no re-check)."""
         graph = cls.__new__(cls)
-        graph._init_canonical(raw, n, labels)
+        graph._init_canonical(raw, n, labels, duration=duration)
         return graph
 
     @property
@@ -147,6 +169,11 @@ class Graph:
 
     def __len__(self) -> int:
         return self.n
+
+    @property
+    def construction_time(self) -> float | None:
+        """Seconds spent in the constructor, or ``None`` when unmeasured."""
+        return self._construction_time
 
     def __repr__(self) -> str:
         return f"<Graph n={self.n} m={self.m}>"
@@ -255,10 +282,13 @@ def from_edge_list(edges, *, n: int | None = None) -> Graph:
             When supplied it must be at least that number; any extra vertices
             are isolated and unlabeled.
     """
+    start = perf_counter()
     if n is not None:
         n = _check_n(n)
     raw, found, labels = _backend.build_from_labels(edges, n)
-    return Graph._from_canonical(raw, found, labels)
+    return Graph._from_canonical(
+        raw, found, labels, duration=perf_counter() - start
+    )
 
 
 def from_edge_pairs(edges, *, n: int | None = None) -> Graph:
@@ -278,10 +308,13 @@ def from_edge_pairs(edges, *, n: int | None = None) -> Graph:
             When supplied it must be at least that number; any extra vertices
             are isolated and unlabeled.
     """
+    start = perf_counter()
     if n is not None:
         n = _check_n(n)
     raw, found, labels = _backend.build_from_pairs(edges, n)
-    return Graph._from_canonical(raw, found, labels)
+    return Graph._from_canonical(
+        raw, found, labels, duration=perf_counter() - start
+    )
 
 
 def from_file(
@@ -310,6 +343,7 @@ def from_file(
         progress: optional ``callable(edges_read, n_hint)`` invoked about every
             million edges and once at the end.
     """
+    start = perf_counter()
     if n is not None:
         n = _check_n(n)
     if progress is not None and not callable(progress):
@@ -332,7 +366,9 @@ def from_file(
 
     nodes = _array("Q")
     nodes.frombytes(labels)
-    return Graph._from_canonical(raw, found, nodes)
+    return Graph._from_canonical(
+        raw, found, nodes, duration=perf_counter() - start
+    )
 
 
 def _encode_optional(value, name: str):
@@ -357,6 +393,7 @@ def from_adj_matrix(
     An empty matrix with ``n`` supplied produces an empty graph with ``n``
     isolated vertices. For a non-empty matrix, ``n`` must equal its size.
     """
+    start = perf_counter()
     if epsilon is not None and (
         not isinstance(epsilon, (int, float)) or isinstance(epsilon, bool)
     ):
@@ -364,7 +401,9 @@ def from_adj_matrix(
     if n is not None:
         n = _check_n(n)
     raw, found = _backend.build_from_adj(matrix, epsilon, n)
-    return Graph._from_canonical(raw, found)
+    return Graph._from_canonical(
+        raw, found, duration=perf_counter() - start
+    )
 
 
 def from_networkx(G) -> Graph:
@@ -375,6 +414,7 @@ def from_networkx(G) -> Graph:
     Vertex and edge results are keyed by internal ids; use ``G.nodes`` (a dict)
     to map them back.
     """
+    start = perf_counter()
     if not hasattr(G, "nodes") or not hasattr(G, "edges"):
         raise TypeError("from_networkx expects an object with .nodes and .edges")
     is_directed = getattr(G, "is_directed", None)
@@ -382,7 +422,9 @@ def from_networkx(G) -> Graph:
         raise TypeError("from_networkx only accepts undirected graphs")
 
     raw, n, nodes = _backend.build_from_nodes_edges(G.nodes, G.edges)
-    return Graph._from_canonical(raw, n, nodes)
+    return Graph._from_canonical(
+        raw, n, nodes, duration=perf_counter() - start
+    )
 
 
 def erdos_renyi(n: int, p: float, seed: int | None = None) -> Graph:
@@ -397,6 +439,7 @@ def erdos_renyi(n: int, p: float, seed: int | None = None) -> Graph:
         seed: optional integer seed. ``None`` uses OS entropy. The exact edge
             stream is reproducible for a given package version.
     """
+    start = perf_counter()
     n = _check_n(n)
     if isinstance(p, bool) or not isinstance(p, (int, float)):
         raise TypeError("p must be a number")
@@ -412,4 +455,6 @@ def erdos_renyi(n: int, p: float, seed: int | None = None) -> Graph:
         raise ValueError("seed must fit in an unsigned 64-bit integer")
 
     raw, found = _backend.erdos_renyi(n, p, seed)
-    return Graph._from_canonical(raw, found)
+    return Graph._from_canonical(
+        raw, found, duration=perf_counter() - start
+    )

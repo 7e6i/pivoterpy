@@ -76,51 +76,24 @@ extension after Rust changes before judging test failures.
 
 ## Speedtests
 
-The stress/speed harness is `stress/run_stress.py`. Datasets are not committed;
-see [docs/stress.md](../docs/stress.md) for SNAP download links and expected
-graph sizes.
-
-Put the files in `stress/data/`, for example:
+Datasets are not committed; see [docs/stress.md](../docs/stress.md) for the
+graph list. Download them with:
 
 ```bash
-mkdir -p stress/data
-curl -L -o stress/data/com-dblp.ungraph.txt.gz \
-    https://snap.stanford.edu/data/bigdata/communities/com-dblp.ungraph.txt.gz
-gunzip -k stress/data/com-dblp.ungraph.txt.gz
+python stress/stress_download.py
 ```
 
-Start with the smoke-scale graph:
-
-```bash
-python stress/run_stress.py --graphs com-dblp
-python stress/run_stress.py --graphs com-dblp --min-k 3 --max-k 3 --procs 1
-```
-
-Then the medium graphs:
-
-```bash
-python stress/run_stress.py --graphs as-skitter com-lj
-```
-
-Useful options:
-
-| Option | Meaning |
-|---|---|
-| `--graphs ...` | One or more names from the table in `stress/stress.md`; `all` uses every downloaded graph. |
-| `--procs 1 2 4` | Thread counts to test. |
-| `--min-k`, `--max-k` | Clique-size window. |
-| `--repeat N` | Repetitions per configuration. |
-| `--timeout S` | Per-run timeout; `0` disables it. |
-| `--mem-limit-gb G` | Address-space limit for the worker process. |
-
-Results are written to `stress/results/` and printed as a summary table. Both
-`stress/data/` and `stress/results/` are gitignored.
+Run benchmarks from a notebook or a small script. Every `Graph` records
+`G.construction_time` and every `PivoterResult` records `P.kernel_time`, both
+in seconds, so no wrapper timing is required. Both `stress/data/` and
+`stress/results/` are gitignored.
 
 Notes:
 
 - Run from the repository root, or use the full path to the script.
-- `com-friendster` is extreme-scale; do not run it casually.
+- `com-friendster` is extreme-scale; keep it out of the default runs.
 - Parallel runs compete for memory and CPU; run configurations one at a time.
+- Set `PIVOTERPY_VERBOSE=1` or `2` for kernel stage timings and progress.
 
 ## Troubleshooting
 

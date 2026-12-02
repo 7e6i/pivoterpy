@@ -7,6 +7,7 @@ Every constructor returns a **simple undirected graph**:
 - the stored edge buffer is sorted canonically (`u < v`);
 - vertex ids are `0..n-1`.
 
+Every constructor records how long it took in `G.construction_time` (seconds).
 Graph/result API details and persistence are in [Usage](usage.md).
 
 ---

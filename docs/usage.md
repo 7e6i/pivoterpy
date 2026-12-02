@@ -36,7 +36,11 @@ G = pvt.graph.from_edge_list(["alice", "bob", "bob", "carol"], n=5)
 | `G.edges` | Lazy sequence of internal `(u, v)` pairs, `u < v`. |
 | `G.nodes` | `dict` mapping internal id -> original label, or `None` when the ids are the labels. Built lazily. |
 | `G.degrees` | `array('I')` of degrees by internal id. |
+| `G.construction_time` | Seconds spent in the constructor, or `None` when unmeasured. |
 | `G.edge_bytes()` | Native-endian flat `uint32` pair buffer. Low-level/performance path. |
+
+`construction_time` covers validation, parsing, and the Rust build. Lazy work
+such as `G.nodes` and `G.degrees` is not included.
 
 `G.nodes` contains only vertices with an original label. Vertices created by an
 `n` override are isolated and unlabeled; `G.label(v)` returns the id itself for
@@ -127,6 +131,7 @@ ids and compact `array` results where possible.
 | `P.global_counts` | `list[int]` where index `k` is the number of `k`-cliques. |
 | `P.vertex_counts` | `dict[int, list[int]]`, keyed by internal vertex id. |
 | `P.edge_counts` | `dict[(int, int), list[int]]`, keyed by internal edge ids. |
+| `P.kernel_time` | Seconds spent inside the Rust backend call, or `0.0` when no call was needed. |
 | `P.labels` | `dict[int, label]` or `None`; maps internal ids back to original objects. |
 | `P.global_ec` | Euler characteristic of the clique complex. |
 | `P.vertex_ec` | Local Euler characteristic per internal vertex id. |
@@ -134,6 +139,9 @@ ids and compact `array` results where possible.
 
 `vertex_counts` and `edge_counts` are sparse: vertices/edges with no clique of
 size `>= 3` are omitted.
+
+`kernel_time` measures only the Rust backend call. Python-side work such as
+deriving coarser resolutions and cleanup is excluded.
 
 ### Methods
 

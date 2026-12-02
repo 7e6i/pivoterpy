@@ -1,5 +1,7 @@
 # pivoterpy/solver.py
 
+from time import perf_counter
+
 from .graph import Graph
 from . import _backend
 from .results import PivoterResult
@@ -54,6 +56,7 @@ class _Solver:
         self._global_counts = None
         self._vertex_counts = None
         self._edge_counts = None
+        self.kernel_time = None
 
         self._run()
 
@@ -66,14 +69,18 @@ class _Solver:
 
         if self._bumped_max <= 2:
             # No nontrivial clique can exist; the trivial rows are injected by
-            # _cleanup below.
+            # _cleanup below. No Rust kernel is called.
+            self.kernel_time = 0.0
             raw_data = None
         elif self.resolution == "g" and self.max_k == 3:
             # The dedicated triangle kernel is much faster than the SCT for
             # max_k=3. It only provides the global total, so vertex/edge
             # resolutions still go through the counting kernel.
+            start = perf_counter()
             raw_data = [0, 0, 0, _backend.triangles(self.graph, self.procs)]
+            self.kernel_time = perf_counter() - start
         else:
+            start = perf_counter()
             raw_data = _backend.counts(
                 self.graph,
                 self.resolution,
@@ -81,6 +88,7 @@ class _Solver:
                 self._bumped_min,
                 self._bumped_max,
             )
+            self.kernel_time = perf_counter() - start
 
         if self.resolution == "g":
             self._global_counts = raw_data

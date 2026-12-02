@@ -20,6 +20,9 @@ class PivoterResult:
 
     Vertex and edge keys are internal ids. Use :attr:`labels` to recover the
     original objects supplied to the constructor.
+
+    ``kernel_time`` is the seconds spent inside the Rust backend call, or
+    ``0.0`` when no kernel call was needed.
     """
 
     resolution: str
@@ -31,6 +34,7 @@ class PivoterResult:
     global_counts: list[int] | None
     vertex_counts: dict[int, list[int]] | None
     edge_counts: dict[tuple[int, int], list[int]] | None
+    kernel_time: float | None = None
     _labels: Any = field(default=None, repr=False)
     _labels_cache: dict[int, Any] | None = field(default=None, init=False, repr=False)
 
@@ -46,6 +50,7 @@ class PivoterResult:
             global_counts=solver._global_counts,
             vertex_counts=solver._vertex_counts,
             edge_counts=solver._edge_counts,
+            kernel_time=solver.kernel_time,
             _labels=solver.graph._labels,
         )
 
